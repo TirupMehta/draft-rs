@@ -1,3 +1,16 @@
+## Draft 4.1.1
+
+Two fixes worth a patch release.
+
+- **Scrolling fixed.** In Settings and History the mouse wheel used to move the pane twice per notch — once by the platform default and once by Draft's own handler — with the smooth-scroll easing fighting on top. The wheel now moves the pane exactly once, at the calmer scaled speed, and arrow keys, Page Up/Down, Home, and End scroll the focused pane the right way round.
+- **Update checks survive the website going down.** If `draft.tirup.in` cannot be reached, Draft reads the same version file from the GitHub repository copy instead. Same answers, same nothing-sent privacy.
+
+Free and MIT licensed. Windows 10/11 x64.
+
+**Not code-signed yet**, so Windows SmartScreen may warn: choose More info, then Run anyway. Verify the SHA-256 files first.
+
+---
+
 ## Draft 4.1.0
 
 Draft updates itself, carefully.
