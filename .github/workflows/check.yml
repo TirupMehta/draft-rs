@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Restore the Vulkan SDK
         id: vulkan
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: C:/VulkanSDK/${{ env.VULKAN_SDK_VERSION }}
           key: vulkan-sdk-${{ env.VULKAN_SDK_VERSION }}-windows-x64
