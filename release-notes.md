@@ -2,6 +2,8 @@
 
 The v4 rewrite leaves beta. This is the private, offline dictation app built for people who dictate prompts into Cursor, Claude Code, Codex, and VS Code.
 
+**Why 4.0.0?** Draft's numbering counts product generations, not just this rewrite. The original Draft reached v3.5 as the shipping Windows app, and this codebase is the v4 rewrite; its 0.2 to 0.5.1 releases were that rewrite's pre-releases, the same lineage before it was stable. 4.0.0 is the first stable release of the v4 generation, so the pre-release series ends here. From this version Draft uses plain SemVer on the 4.x line: minor numbers for features, patch numbers for fixes, and 5.0.0 reserved for the next generation.
+
 - **Developer terms.** One switch in Settings, under Recognition. Draft favours developer vocabulary while recognising speech and fixes the mishearings Whisper makes most often: "git hub" becomes GitHub, "type script" becomes TypeScript, "vs code" becomes VS Code.
 - **Taught corrections and snippets.** Teach Draft a replacement once, from the terminal: `draftctl corrections add "git hub" "GitHub"`. Say the trigger phrase, get the stored text. A correction whose written side is long is a spoken snippet, so a whole command can sit behind a short phrase. `draftctl vocabulary add` favours your project names and jargon the same way. Your corrections always win over the preset.
 - **A popup that moves like one object.** The listening pill fades and rises in, fades and sinks out, and morphs its width when the live preview or the working state arrives, instead of jumping between sizes in one frame. The meter bars glide rather than step.
