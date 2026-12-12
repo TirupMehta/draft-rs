@@ -4,7 +4,7 @@ The authoritative build order. Each milestone ends with something a user can
 run, not a folder of abstractions. Desktop first, then mobile over the same
 core.
 
-## Current state (2026-10-27)
+## Current state (2026-12-13)
 
 Windows x64 is the supported release. The hold-to-talk loop, tray, click-through
 HUD, persisted shortcut/microphone/model settings, microphone level check and
@@ -100,7 +100,10 @@ Runtime data lives in `%LOCALAPPDATA%\Draft4` so the shipping v3.5 app's
       two-click delete all, and an honest retention line. Text and duration only.
 - [ ] History search box and retention controls in the app (search works in
       `draftctl history`; the app has no text-input widget yet).
-- [ ] Corrections, taught words, hotwords.
+- [x] Corrections and taught words (4.0.0): `draftctl corrections|vocabulary`,
+      Developer terms preset, applied after formatting. Hotwords beyond the
+      vocabulary bias still open.
+- [ ] Read-only vocabulary/corrections list in Settings (manage stays CLI).
 - [x] Launch at login on Windows: a per-user Run entry starts Draft silently in
       the tray, with a Settings > Startup toggle.
 - [x] Optional light/dark theme with a system-following mode.
@@ -121,9 +124,16 @@ Runtime data lives in `%LOCALAPPDATA%\Draft4` so the shipping v3.5 app's
 - [x] Per-user installer with Start Menu / Applications entry and clean uninstall.
       Windows ships an Inno Setup wizard under `%LOCALAPPDATA%\Programs\Draft`;
       it is unsigned for now.
-- [ ] Signed update feed with version ordering and rollback.
+- [x] In-app updates (4.1.0): `version.json` check (site, GitHub fallback),
+      verified download, silent install, restart. Unsigned until SignPath
+      approval; rollback is reinstalling the previous installer.
 - [ ] Clean-VM install -> update -> uninstall test.
-- [ ] Code signing when a certificate is available.
+- [ ] Code signing: application packet complete in
+      [`CODE_SIGNING.md`](CODE_SIGNING.md); submission needs Tirup's GitHub
+      login. Workflow wiring already merged in `release-windows.yml`.
+- [ ] winget manifest (`TirupMehta.Draft`) in microsoft/winget-pkgs.
+- [x] Dependabot (cargo/npm/actions, weekly) and a CI check that the root
+      `version.json` matches the Cargo version.
 
 ## M5 - Modes and commands
 
@@ -147,6 +157,21 @@ Runtime data lives in `%LOCALAPPDATA%\Draft4` so the shipping v3.5 app's
 - [ ] Linux shell (X11 + Wayland) and Vulkan inference.
 - [ ] One settings schema and history store across all three.
 - [ ] Platform permission and device-recovery parity.
+
+## Post-4.1.1 queue (prioritized 2026-12-13)
+
+P1 — users will feel these:
+
+- [ ] Direct-typing paste fallback + UIPI notice (M1 above).
+- [ ] Tap-to-talk toggle mode alongside hold (M3 above).
+- [ ] Measure real-speech WER; publish the number (M1 gate above).
+
+P2 — cheap, do opportunistically:
+
+- [ ] History search box in the app (M3 above; needs a text-input widget).
+- [ ] Read-only vocabulary/corrections list in Settings (M3 above).
+- [ ] Settings keyboard navigation.
+- [x] Refresh site/README screenshots after UI changes (done 2026-12-13).
 
 ## M7 - Mobile
 
