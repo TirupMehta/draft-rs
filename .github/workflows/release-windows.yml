@@ -139,7 +139,7 @@ jobs:
       # SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG and the secret SIGNPATH_API_TOKEN.
       - name: Upload the unsigned installers
         id: unsigned
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Draft-windows-x64-unsigned
           path: dist/Draft-Setup-*.exe
@@ -172,7 +172,7 @@ jobs:
           }
 
       - name: Upload the installers
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Draft-windows-x64
           path: |
