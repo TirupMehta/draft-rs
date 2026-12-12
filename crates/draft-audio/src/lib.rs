@@ -12,7 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Sample, SampleFormat, Stream, StreamConfig};
-use rubato::{FftFixedIn, Resampler};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler};
 use tracing::{info, warn};
 
 pub const OUTPUT_RATE: u32 = 16_000;
@@ -250,43 +251,23 @@ fn resample(input: &[f32], from: u32, to: u32) -> Result<Vec<f32>> {
         return Ok(input.to_vec());
     }
 
+    // rubato 4 replaced FftFixedIn with a single Fft type (FixedSync picks
+    // which side is fixed) and added process_all(), which resamples a whole
+    // clip in internally sized chunks and trims the startup delay. That
+    // replaces the manual pad/flush/drain loop the old API forced on us:
+    // without it the last few milliseconds of every clip were dropped.
     const CHUNK: usize = 1024;
-    let mut resampler = FftFixedIn::<f32>::new(from as usize, to as usize, CHUNK, 2, 1)
+    let mut resampler = Fft::<f32>::new(from as usize, to as usize, CHUNK, 1, FixedSync::Both)
         .context("create resampler")?;
-    let delay = resampler.output_delay();
     let expected = (input.len() as f64 * f64::from(to) / f64::from(from)).round() as usize;
-    let mut output = Vec::with_capacity(expected + CHUNK + delay);
 
-    let padded_len = input.len().div_ceil(CHUNK) * CHUNK;
-    let mut padded = Vec::with_capacity(padded_len);
-    padded.extend_from_slice(input);
-    padded.resize(padded_len, 0.0);
+    let input_adapter =
+        InterleavedSlice::new(input, 1, input.len()).context("wrap input samples")?;
+    let mut output = resampler
+        .process_all(&input_adapter, input.len(), None)
+        .context("resample microphone audio")?
+        .take_data();
 
-    for input_chunk in padded.chunks(CHUNK) {
-        let waves = resampler
-            .process(&[input_chunk.to_vec()], None)
-            .context("resample microphone audio")?;
-        output.extend_from_slice(&waves[0]);
-    }
-
-    // The FFT resampler emits whole internal blocks and delays its output.
-    // Feed silence until the delayed real audio and the requested length are
-    // both available. Without this the last few milliseconds of every clip
-    // were simply dropped.
-    let mut guard = 0;
-    while output.len() < expected + delay && guard < 64 {
-        let waves = resampler
-            .process(&[vec![0.0; CHUNK]], None)
-            .context("flush resampler")?;
-        output.extend_from_slice(&waves[0]);
-        guard += 1;
-    }
-
-    if output.len() > delay {
-        output.drain(..delay);
-    } else {
-        output.clear();
-    }
     output.resize(expected, 0.0);
     output.truncate(expected);
     Ok(output)

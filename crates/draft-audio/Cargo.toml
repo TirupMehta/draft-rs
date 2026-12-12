@@ -10,5 +10,5 @@ description = "Microphone capture and 16 kHz resampling for Draft."
 [dependencies]
 anyhow = "1"
 cpal = "0.16"
-rubato = "0.16"
+rubato = "4.0"
 tracing.workspace = true
