@@ -1,3 +1,17 @@
+## Draft 4.1.0
+
+Draft updates itself, carefully.
+
+- **One-click updates in Settings, under Advanced.** Draft fetches `draft.tirup.in/version.json` once a day (or when you press Check now). If a newer version exists, one click downloads the installer, verifies its SHA-256, installs it silently, and restarts Draft. Nothing installs without that click.
+- **Automatic checks, honestly labelled.** The check sends nothing: no account data, no identifiers, just one small file fetch. Turn it off in the same place if you prefer manual checks only. A version you skip stays skipped until you check manually.
+- **From the terminal too.** `draftctl update check` prints whether a newer Draft exists.
+
+Free and MIT licensed. Windows 10/11 x64.
+
+**Not code-signed yet**, so Windows SmartScreen may warn: choose More info, then Run anyway. Verify the SHA-256 files first.
+
+---
+
 ## Draft 4.0.0
 
 The v4 rewrite leaves beta. This is the private, offline dictation app built for people who dictate prompts into Cursor, Claude Code, Codex, and VS Code.
