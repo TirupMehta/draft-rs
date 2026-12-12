@@ -64,7 +64,7 @@ jobs:
       #     --title "Draft 0.2.0 for macOS (Apple Silicon preview)" \
       #     --notes-file packaging/macos/RELEASE_NOTES.md --prerelease
       - name: Upload the DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Draft-macos-arm64
           path: |
