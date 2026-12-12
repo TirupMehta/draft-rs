@@ -31,7 +31,7 @@ jobs:
 
       - name: Restore the pinned model
         id: model
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: model/whisper-large-v3-turbo-F16.gguf
           key: whisper-large-v3-turbo-F16-1625935488-c8506ddf
