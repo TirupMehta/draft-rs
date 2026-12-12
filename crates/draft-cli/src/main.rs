@@ -758,15 +758,16 @@ fn vocabulary(args: &[String]) -> Result<()> {
 /// Settings pane runs the same check; this exists so scripts (and release
 /// smoke tests against a local server) can ask the same question.
 fn update_cmd(args: &[String]) -> Result<()> {
-    let mut url = draft_core::update::endpoint_url();
+    let mut url: Option<String> = None;
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
             "--url" => {
-                url = args
-                    .get(index + 1)
-                    .context("--url needs a version.json URL")?
-                    .clone();
+                url = Some(
+                    args.get(index + 1)
+                        .context("--url needs a version.json URL")?
+                        .clone(),
+                );
                 index += 2;
             }
             "--help" | "-h" => {
@@ -777,7 +778,13 @@ fn update_cmd(args: &[String]) -> Result<()> {
             other => bail!("unknown update option: {other}"),
         }
     }
-    match draft_core::update::check(&url, VERSION)? {
+    // With no --url the check tries the site first and the GitHub copy
+    // second, exactly like the app; an explicit --url is authoritative.
+    let result = match &url {
+        Some(url) => draft_core::update::check(url, VERSION)?,
+        None => draft_core::update::check_auto(VERSION)?,
+    };
+    match result {
         Some(info) => {
             println!(
                 "Update available: Draft {} ({} bytes)",

@@ -535,12 +535,15 @@ screenshot than in a diff.
   capture cancels it. The dictate state's column, the live-preview box, the
   result row, and the newest recent row re-enter through `entrance()` keyed
   by `phase_serial`/`partial_serial`/`result_serial`/row timestamp. Panes
-  scroll through a `ScrollGlide`: wheel (half platform speed, handler stops
-  propagation before GPUI's own scroll listener — registration order
-  matters) and arrow/page/home/end keys retarget the glide, and the poll
-  loop eases the real offset toward the target (0.3 per 16 ms tick, instant
-  under reduced motion). A scrollbar drag cancels the glide by mismatch.
-  Panes reset to the top on view or section change. The Credits author name
+  scroll instantly at half platform speed (`wheel_scroll`/`key_scroll` free
+  functions in `app.rs`): GPUI bubble dispatch is reverse-registration, so
+  the pane's internal scroll listener applies the full delta *before* our
+  wheel handler runs; the handler undoes that delta exactly and applies the
+  scaled one in the same event (stopping propagation alone double-applies —
+  learned the hard way in 4.1.0; a poll-loop glide on top made it worse and
+  was removed in 4.1.1). GPUI's offset convention is negative-down
+  (`clamp(-max, 0)`): keys subtract to go down, End is `-max`. Panes reset
+  to the top on view or section change. The Credits author name
   is a link (`AUTHOR_URL`, tirup.in), styled hover-only like the other
   quiet actions.
 * **Vocabulary** (`settings.vocabulary`, comma/newline separated) is passed as
@@ -582,7 +585,17 @@ generation. Do not renumber backwards again.
   [--url]` runs the same check from a terminal. `DRAFT_UPDATE_URL` overrides
   the endpoint; non-loopback plain HTTP is refused. draft-web generates
   `version.json` from `site.ts` at build time (`scripts/gen-version.mjs`,
-  wired into `prebuild`): keep the two shapes in step manually.
+  wired into `prebuild`): keep the two shapes in step manually. The same
+  file is committed at the draft-rs repo root and served as the fallback
+  endpoint (`FALLBACK_URL`, raw.githubusercontent.com) because the website
+  host can be quota-paused; update both copies every release.
+* **4.1.1 fixes.** The wheel handler undoes GPUI's own just-applied delta
+  before applying the scaled one (reverse-registration bubble dispatch, see
+  §3), ending the double-scroll; the poll-loop glide and its inverted-key
+  math were removed. The update check falls back from the website to the
+  repo copy when the site errors. Update actions in Advanced are accent
+  pills, and the Advanced rail item carries an accent dot while an update
+  waits.
 
 The developer edition: Developer terms + taught corrections/snippets
 (`draftctl corrections|vocabulary`), the animated HUD pill, phase entrances,

@@ -35,8 +35,8 @@ pub fn spawn_check(sender: Sender<UpdateEvent>) {
     std::thread::Builder::new()
         .name("draft-update-check".to_owned())
         .spawn(move || {
-            let result = update::check(&update::endpoint_url(), env!("CARGO_PKG_VERSION"))
-                .map_err(|error| format!("{error:#}"));
+            let result =
+                update::check_auto(env!("CARGO_PKG_VERSION")).map_err(|error| format!("{error:#}"));
             let _ = sender.send(UpdateEvent::Checked(result));
         })
         .ok();

@@ -20,6 +20,12 @@ use sha2::{Digest, Sha256};
 /// Where the published version file lives.
 pub const DEFAULT_URL: &str = "https://draft.tirup.in/version.json";
 
+/// The same file committed to the app repo, served by GitHub's raw CDN. The
+/// website is a hobby-tier host and can be down (quota pauses answer 402);
+/// an update check must not depend on one host's good month.
+pub const FALLBACK_URL: &str =
+    "https://raw.githubusercontent.com/TirupMehta/draft-rs/main/version.json";
+
 /// The endpoint to check. `DRAFT_UPDATE_URL` overrides it (local test
 /// servers, mirrors); anything else uses the project site.
 pub fn endpoint_url() -> String {
@@ -28,6 +34,45 @@ pub fn endpoint_url() -> String {
         .map(|value| value.trim().to_owned())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| DEFAULT_URL.to_owned())
+}
+
+/// The ordered endpoints an automatic or manual check tries. An explicit
+/// primary override is authoritative on its own (tests, mirrors); otherwise
+/// the site is tried first and the GitHub copy only when the site errs —
+/// a site that answers "latest" is never second-guessed.
+pub fn candidates(
+    primary_override: Option<String>,
+    fallback_override: Option<String>,
+) -> Vec<String> {
+    let clean = |value: Option<String>| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    if let Some(primary) = clean(primary_override) {
+        return vec![primary];
+    }
+    vec![
+        DEFAULT_URL.to_owned(),
+        clean(fallback_override).unwrap_or_else(|| FALLBACK_URL.to_owned()),
+    ]
+}
+
+/// Check every candidate endpoint in order until one answers. The last
+/// error is returned when none do.
+pub fn check_auto(current: &str) -> Result<Option<UpdateInfo>> {
+    let urls = candidates(
+        std::env::var("DRAFT_UPDATE_URL").ok(),
+        std::env::var("DRAFT_UPDATE_FALLBACK_URL").ok(),
+    );
+    let mut last_error: Option<anyhow::Error> = None;
+    for url in &urls {
+        match check(url, current) {
+            Ok(result) => return Ok(result),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.expect("candidates is never empty"))
 }
 
 /// What `version.json` publishes. Generated from the website's release block
@@ -367,6 +412,26 @@ mod tests {
         assert!(require_safe_url("http://draft.tirup.in/version.json").is_err());
         assert!(require_safe_url("http://192.168.1.5/version.json").is_err());
         assert!(require_safe_url("ftp://example.com/version.json").is_err());
+    }
+
+    #[test]
+    fn endpoint_candidates_prefer_the_override_then_fall_back() {
+        assert_eq!(
+            candidates(Some("http://127.0.0.1:9/v.json".to_owned()), None),
+            vec!["http://127.0.0.1:9/v.json"]
+        );
+        assert_eq!(candidates(None, None), vec![DEFAULT_URL, FALLBACK_URL]);
+        assert_eq!(
+            candidates(None, Some("https://example.com/v.json".to_owned())),
+            vec![DEFAULT_URL, "https://example.com/v.json"]
+        );
+        assert_eq!(
+            candidates(
+                Some("  ".to_owned()),
+                Some(" https://example.com/v.json ".to_owned())
+            ),
+            vec![DEFAULT_URL, "https://example.com/v.json"]
+        );
     }
 
     #[test]

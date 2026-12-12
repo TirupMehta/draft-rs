@@ -95,102 +95,54 @@ const KEY_SCROLL_STEP: f32 = 56.0;
 /// One Page Down or Page Up press: most of a pane without losing your place.
 const KEY_SCROLL_PAGE: f32 = 320.0;
 
-/// Where a pane is gliding to. Wheel and key scrolls retarget the glide
-/// instead of moving the pane instantly; the poll loop eases the real
-/// offset toward the target a few times a second until it settles. The
-/// glide owns nothing while it is settled, so an idle window still costs
-/// nothing, and a scrollbar drag (which moves the offset behind our back)
-/// cancels it by mismatch rather than fighting the pointer.
-#[derive(Debug, Default)]
-struct ScrollGlide {
-    target: Option<f32>,
-    applied: Option<f32>,
+/// One wheel event, applied exactly once at [`SCROLL_FACTOR`] speed.
+///
+/// GPUI's bubble dispatch runs in reverse registration order, and a pane's
+/// internal scroll listener registers just after ours during paint — so by
+/// the time this handler runs, GPUI has already applied the full delta to
+/// the shared offset. Undo that delta (mirroring its axis choice for a
+/// y-only pane), then apply the scaled delta. Instant, deterministic, no
+/// second application and no animation state to fight the next event.
+/// Offset convention per GPUI prepaint: `y` lives in `[-max, 0]`, negative
+/// as you scroll down; every write here clamps back into that range.
+fn wheel_scroll(handle: &ScrollHandle, event: &ScrollWheelEvent, window: &Window) {
+    let delta = event.delta.pixel_delta(window.line_height());
+    let mut effective_y = delta.y;
+    if effective_y == px(0.0) && delta.x != px(0.0) {
+        effective_y = delta.x;
+    }
+    let offset = handle.offset();
+    let max = f32::from(handle.max_offset().height);
+    let mut next = f32::from(offset.y) - f32::from(effective_y) * (1.0 - SCROLL_FACTOR);
+    if max > 0.0 {
+        next = next.clamp(-max, 0.0);
+    }
+    handle.set_offset(point(offset.x, px(next)));
 }
 
-impl ScrollGlide {
-    fn set_target(&mut self, handle: &ScrollHandle, absolute: f32) {
-        let max = f32::from(handle.max_offset().height);
-        let mut next = absolute.max(0.0);
-        if max > 0.0 && next > max {
-            next = max;
-        }
-        self.target = Some(next);
-    }
-
-    fn retarget(&mut self, handle: &ScrollHandle, delta: f32) {
-        let base = self.target.unwrap_or_else(|| f32::from(handle.offset().y));
-        self.set_target(handle, base + delta);
-    }
-
-    fn wheel(&mut self, handle: &ScrollHandle, event: &ScrollWheelEvent, window: &Window) {
-        let delta = event.delta.pixel_delta(window.line_height());
-        self.retarget(handle, f32::from(delta.y) * SCROLL_FACTOR);
-    }
-
-    /// Arrow and page keys for a focused pane. Returns true when the key
-    /// scrolled, so the caller can keep it from doing anything else.
-    fn key(&mut self, handle: &ScrollHandle, event: &KeyDownEvent) -> bool {
-        let max = f32::from(handle.max_offset().height);
-        let base = self.target.unwrap_or_else(|| f32::from(handle.offset().y));
-        let absolute = match event.keystroke.key.as_str() {
-            "down" => Some(base + KEY_SCROLL_STEP),
-            "up" => Some(base - KEY_SCROLL_STEP),
-            "pagedown" => Some(base + KEY_SCROLL_PAGE),
-            "pageup" => Some(base - KEY_SCROLL_PAGE),
-            "home" => Some(0.0),
-            "end" => Some(max),
-            _ => None,
-        };
-        match absolute {
-            Some(next) => {
-                self.set_target(handle, next);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Back to the top now, glide forgotten.
-    fn snap_top(&mut self, handle: &ScrollHandle) {
-        handle.set_offset(point(handle.offset().x, px(0.0)));
-        self.target = None;
-        self.applied = Some(0.0);
-    }
-
-    /// One poll tick of the glide. True when the offset moved and the
-    /// window should repaint.
-    fn step(&mut self, handle: &ScrollHandle, animate: bool) -> bool {
-        let Some(target) = self.target else {
-            return false;
-        };
-        let offset = handle.offset();
-        let current = f32::from(offset.y);
-        if let Some(applied) = self.applied {
-            if (current - applied).abs() > 0.75 {
-                // Something else moved the pane (a scrollbar drag). Follow
-                // it instead of pulling it back.
-                self.target = None;
-                self.applied = Some(current);
-                return false;
-            }
-        }
-        let next = if animate {
-            let candidate = current + (target - current) * 0.3;
-            if (target - candidate).abs() < 0.5 {
-                target
-            } else {
-                candidate
-            }
-        } else {
-            target
-        };
-        handle.set_offset(point(offset.x, px(next)));
-        self.applied = Some(next);
-        if (target - next).abs() < f32::EPSILON {
-            self.target = None;
-        }
-        true
-    }
+/// Arrow and page keys for a focused pane, in GPUI's negative-down offset
+/// convention. Returns true when the key scrolled, so the caller can keep
+/// it from doing anything else.
+fn key_scroll(handle: &ScrollHandle, event: &KeyDownEvent) -> bool {
+    let offset = handle.offset();
+    let max = f32::from(handle.max_offset().height);
+    let current = f32::from(offset.y);
+    let next = match event.keystroke.key.as_str() {
+        "down" => current - KEY_SCROLL_STEP,
+        "up" => current + KEY_SCROLL_STEP,
+        "pagedown" => current - KEY_SCROLL_PAGE,
+        "pageup" => current + KEY_SCROLL_PAGE,
+        "home" => 0.0,
+        "end" => -max,
+        _ => return false,
+    };
+    let clamped = if max > 0.0 {
+        next.clamp(-max, 0.0)
+    } else {
+        next
+    };
+    handle.set_offset(point(offset.x, px(clamped)));
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,13 +371,9 @@ pub struct DraftApp {
     /// Bumped when a live preview first appears in the window.
     partial_serial: u64,
     /// Scroll state for the two long panes, so wheel speed can be scaled and
-    /// a pane can be returned to the top when its content changes. Each pane
-    /// also has a glide: wheel and key scrolls move the target, and the poll
-    /// loop eases the real offset toward it.
+    /// a pane can be returned to the top when its content changes.
     settings_scroll: ScrollHandle,
-    settings_glide: ScrollGlide,
     history_scroll: ScrollHandle,
-    history_glide: ScrollGlide,
     update_sender: Sender<UpdateEvent>,
     update_events: Receiver<UpdateEvent>,
     update_state: UpdateState,
@@ -673,9 +621,7 @@ impl DraftApp {
             result_serial: 0,
             partial_serial: 0,
             settings_scroll: ScrollHandle::new(),
-            settings_glide: ScrollGlide::default(),
             history_scroll: ScrollHandle::new(),
-            history_glide: ScrollGlide::default(),
             update_sender,
             update_events,
             update_state: UpdateState::Idle,
@@ -817,15 +763,6 @@ impl DraftApp {
             changed = true;
         }
         if self.motion.advance() {
-            changed = true;
-        }
-        // Pane glides run on the poll clock: a wheel flick settles in about
-        // a tenth of a second, and a settled pane costs no repaint at all.
-        if self
-            .settings_glide
-            .step(&self.settings_scroll, self.animate)
-            || self.history_glide.step(&self.history_scroll, self.animate)
-        {
             changed = true;
         }
         self.maybe_preview();
@@ -1571,8 +1508,8 @@ impl DraftApp {
         self.history_confirm_clear = false;
         // Each view opens at its top. The panes keep their handles between
         // visits, and landing mid-pane on a shorter section reads as a bug.
-        self.settings_glide.snap_top(&self.settings_scroll);
-        self.history_glide.snap_top(&self.history_scroll);
+        self.settings_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.history_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
     }
 
@@ -1583,7 +1520,7 @@ impl DraftApp {
         self.section = section;
         self.view_serial = self.view_serial.wrapping_add(1);
         // Sections share one pane; a new one starts at its top.
-        self.settings_glide.snap_top(&self.settings_scroll);
+        self.settings_scroll.set_offset(point(px(0.0), px(0.0)));
         for (index, key) in SECTION_KEYS.iter().enumerate() {
             let selected = index == section.index();
             self.motion.set_hover(key, if selected { 1.0 } else { 0.0 });
@@ -3298,12 +3235,11 @@ impl DraftApp {
                     .overflow_y_scroll()
                     .focusable()
                     .on_scroll_wheel(cx.listener(|this, event, window, cx| {
-                        this.history_glide
-                            .wheel(&this.history_scroll, event, window);
+                        wheel_scroll(&this.history_scroll, event, window);
                         cx.stop_propagation();
                     }))
                     .on_key_down(cx.listener(|this, event, window, _cx| {
-                        if this.history_glide.key(&this.history_scroll, event) {
+                        if key_scroll(&this.history_scroll, event) {
                             window.prevent_default();
                         }
                     }))
@@ -3381,12 +3317,11 @@ impl DraftApp {
                             .overflow_y_scroll()
                             .focusable()
                             .on_scroll_wheel(cx.listener(|this, event, window, cx| {
-                                this.settings_glide
-                                    .wheel(&this.settings_scroll, event, window);
+                                wheel_scroll(&this.settings_scroll, event, window);
                                 cx.stop_propagation();
                             }))
                             .on_key_down(cx.listener(|this, event, window, _cx| {
-                                if this.settings_glide.key(&this.settings_scroll, event) {
+                                if key_scroll(&this.settings_scroll, event) {
                                     window.prevent_default();
                                 }
                             }))
@@ -3437,6 +3372,22 @@ impl DraftApp {
                     .opacity(selected),
             )
             .child(section.title());
+        let element = if section == Section::Advanced
+            && matches!(
+                self.update_state,
+                UpdateState::Available(_) | UpdateState::Downloaded(_)
+            ) {
+            // An update is waiting in Advanced; say so on the rail itself.
+            element.child(
+                div()
+                    .w(px(6.0))
+                    .h(px(6.0))
+                    .rounded_full()
+                    .bg(palette.accent),
+            )
+        } else {
+            element
+        };
         pressable(
             app.clone(),
             SECTION_HOVER_KEYS[index],
@@ -4355,20 +4306,32 @@ impl DraftApp {
                     total / 1_000_000
                 )));
         }
+        // The primary update action is an accent pill, not a quiet text
+        // button: it is the one thing in this pane that changes the app.
+        // Skip stays a text button — declining should be the quiet path.
+        let accent_pill = |label: String| {
+            div()
+                .px(px(12.0))
+                .py(px(5.0))
+                .rounded_full()
+                .bg(palette.accent_soft)
+                .text_size(px(theme::type_size::SMALL))
+                .line_height(px(theme::line::SMALL))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(palette.accent_text)
+                .cursor_pointer()
+                .hover(|style| style.text_color(palette.text))
+                .child(label)
+        };
         let mut update_buttons = div().flex().items_center().gap(px(theme::space::SM));
         match &self.update_state {
             UpdateState::Available(info) => {
                 let version = info.version.clone();
                 update_buttons = update_buttons
                     .child(
-                        self.text_button(
-                            &app,
-                            palette,
-                            "button:update-download",
-                            format!("Download {version}"),
-                        )
-                        .id("update-download")
-                        .on_click(cx.listener(|this, _, _, cx| this.start_update_download(cx))),
+                        accent_pill(format!("Download {version}"))
+                            .id("update-download")
+                            .on_click(cx.listener(|this, _, _, cx| this.start_update_download(cx))),
                     )
                     .child(
                         self.text_button(&app, palette, "button:update-skip", "Skip this version")
@@ -4378,20 +4341,15 @@ impl DraftApp {
             }
             UpdateState::Downloaded(_) => {
                 update_buttons = update_buttons.child(
-                    self.text_button(
-                        &app,
-                        palette,
-                        "button:update-install",
-                        "Install and restart",
-                    )
-                    .id("update-install")
-                    .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                    accent_pill("Install and restart".to_owned())
+                        .id("update-install")
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
                 );
             }
             UpdateState::Checking | UpdateState::Downloading { .. } => {}
             UpdateState::Idle | UpdateState::Latest | UpdateState::Failed(_) => {
                 update_buttons = update_buttons.child(
-                    self.text_button(&app, palette, "button:update-check", "Check now")
+                    accent_pill("Check now".to_owned())
                         .id("update-check")
                         .on_click(cx.listener(|this, _, _, cx| this.start_update_check(true, cx))),
                 );
