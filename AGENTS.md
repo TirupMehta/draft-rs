@@ -269,6 +269,8 @@ when there is no sound.
 | `voice_commands` | bool | true | obey isolated `new paragraph` / `new line` / `scratch that` |
 | `lists` | bool | false | enumerated runs and spoken list blocks become one item per line |
 | `learn_rhythm` | bool | true | let each clip update the stored pause profile |
+| `corrections` | list | [] | taught `heard`/`written` pairs, applied after formatting; managed by `draftctl corrections` |
+| `developer_terms` | bool | false | built in developer vocabulary plus preset corrections (GitHub, TypeScript, ...); user corrections win ties |
 
 Missing fields fall back to the defaults, so adding a field is a compatible
 change. Unknown fields are ignored.
@@ -338,7 +340,7 @@ cap) and a malformed file is quarantined rather than overwritten.
 ## 6. Build, test, install
 
 ```text
-cd C:\all\draft-rs
+cd C:\all\draft\draft-rs
 
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
@@ -359,6 +361,27 @@ Notes:
 * The installer is Inno Setup, per-user, `PrivilegesRequired=lowest`, and it
   writes the `HKCU\...\Run\Draft` value with `--background` and removes it on
   uninstall. It needs the Inno Setup 6 compiler (`ISCC.exe`).
+* **Always update the laptop app after a change.** Source edits do not reach
+  the running app, and Tirup judges UI work on the installed build. After the
+  checks pass: stop Draft (`Get-Process draft | Stop-Process -Force`), copy
+  `target\release\draft.exe` over `%LOCALAPPDATA%\Programs\Draft\draft.exe`
+  (keep one `draft-previous.exe.bak` rollback copy), relaunch with
+  `--background`, and confirm the installed exe's timestamp is newer than the
+  change. Do not report a UI change as done while the running exe predates it.
+* **Native MSVC build (installed 2026-12-12).** Build Tools 2022 with
+  `VC.Tools.x86.x64` and `VC.CMake.Project` lives at
+  `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`;
+  `C:\all\draft\build.bat` sets it up. Two environment values are required or
+  the build fails: `GPUI_FXC_PATH` (GPUI's build script hardcodes SDK
+  10.0.26100 and panics without it; this machine has 10.0.28000) and
+  `VULKAN_SDK=C:\VulkanSDK\1.4.363.0` for the C++ engine's CMake. The MSVC exe
+  needs only the system VC++ runtimes; the GNU toolchain at
+  `C:\tools\llvm-mingw-20261202-ucrt-x86_64` remains a fallback (it needs
+  `libc++.dll` + `libunwind.dll` beside the exe), not the default.
+* **WSL is intentionally absent.** Tirup removed it for disk space; do not
+  reinstall it or add WSL terminal profiles. The stale Ubuntu/kali profiles
+  that caused `0x800700e8` from `wsl --update` were deleted from Windows
+  Terminal's `settings.json` on 2026-12-12.
 * A version bump touches `Cargo.toml` (`[workspace.package] version`) and
   `packaging/windows/draft.iss` (`#define AppVersion`).
 * **The Windows CPU floor is AVX2**, pinned in `.cargo/config.toml` as
@@ -489,7 +512,53 @@ screenshot than in a diff.
   `0xc000001d` crash on older CPUs.
 * **Silence guard.** `worker.rs::is_silence` skips decoding flat-line clips so
   the model cannot invent "Thank you.".
+* **HUD and pane motion.** The HUD pill (`hud.rs`) is one morphing object:
+  fade+rise in (190 ms), fade+sink out (150 ms, window hides at [`EXIT_MS`]),
+  width morph between listening/preview/working widths (240 ms, reversals
+  start from the displayed width), content crossfade behind tone changes, and
+  meter bars smoothed in `set()`. `sync_hud` owns the exit deadline; a new
+  capture cancels it. The dictate state's column, the live-preview box, the
+  result row, and the newest recent row re-enter through `entrance()` keyed
+  by `phase_serial`/`partial_serial`/`result_serial`/row timestamp. Panes
+  scroll through a `ScrollGlide`: wheel (half platform speed, handler stops
+  propagation before GPUI's own scroll listener — registration order
+  matters) and arrow/page/home/end keys retarget the glide, and the poll
+  loop eases the real offset toward the target (0.3 per 16 ms tick, instant
+  under reduced motion). A scrollbar drag cancels the glide by mismatch.
+  Panes reset to the top on view or section change. The Credits author name
+  is a link (`AUTHOR_URL`, tirup.in), styled hover-only like the other
+  quiet actions.
 * **Vocabulary** (`settings.vocabulary`, comma/newline separated) is passed as
-  recognizer context; there is no Settings UI for it yet.
-* Build on this machine with `C:ll\draftuild.bat <cargo args>` (sets up the
+  recognizer context. Managed with `draftctl vocabulary add|remove|clear`;
+  there is intentionally no Settings text field (the shell has no text input).
+* **Developer terms and taught corrections.** `settings.corrections` is a list
+  of `Correction{heard, written}` (serde in `draft-core/src/text.rs`), applied
+  in `worker.rs` *after* `format_final`, because they change word lengths and
+  must never precede segment alignment. `settings.developer_terms` (default
+  off) appends `text::DEVELOPER_VOCABULARY` to the job vocabulary and merges
+  `text::developer_corrections()` after the user's pairs (stable sort makes
+  the user win length ties). A long written side is a spoken snippet. Managed
+  with `draftctl corrections add|remove|clear|list`; edits apply on next app
+  start, because the shell keeps settings in memory. The Recognition pane has
+  a Developer terms toggle and shows the taught count.
+  `draftctl transcribe --format` and `draftctl listen` apply the same
+  effective corrections.
+* Build on this machine with `C:\all\draft\build.bat <cargo args>` (sets up the
   Visual Studio environment; Git Bash's `link` otherwise shadows `link.exe`).
+
+---
+
+## 13. 4.0.0 (2026-12-12)
+
+Versioning: 4.0.0 continues the product lineage (the v3.5 shipping app →
+this v4 rewrite; the 0.2–0.5.1 releases were v4 pre-releases). SemVer on
+the 4.x line from here: 4.1.0 features, 4.0.1 patches, 5.0.0 next
+generation. Do not renumber backwards again.
+
+The developer edition: Developer terms + taught corrections/snippets
+(`draftctl corrections|vocabulary`), the animated HUD pill, phase entrances,
+glide scrolling, and the Credits author link. Shipped as three installers
+(small downloads its model; `-offline` bundles F16; `-offline-small` bundles
+Whisper Small). The site's `/developers` page is the public face of this
+release. WSL stays uninstalled on the maintainer machine; the website and
+this repo are built natively.

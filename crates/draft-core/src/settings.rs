@@ -35,6 +35,15 @@ pub struct Settings {
     /// Names and jargon to spell correctly, comma or newline separated. Passed
     /// to the recognizer as context; it never rewrites finished text.
     pub vocabulary: String,
+    /// Taught corrections: what the model tends to hear, replaced with what
+    /// should be written. Managed with `draftctl corrections`. A long written
+    /// side is a spoken snippet.
+    pub corrections: Vec<crate::text::Correction>,
+    /// Whether the built in developer terms apply: a recognised tool-name
+    /// vocabulary bias plus a small set of high-confidence corrections
+    /// (GitHub, TypeScript, VS Code). Off by default; user corrections win
+    /// over the preset on a tie.
+    pub developer_terms: bool,
     /// The preferred input device name. `None` uses the system default.
     pub microphone: Option<String>,
     /// Whether a finished transcript is pasted at the cursor.
@@ -79,6 +88,8 @@ impl Default for Settings {
             onboarded: false,
             force_cpu: false,
             vocabulary: String::new(),
+            corrections: Vec::new(),
+            developer_terms: false,
             microphone: None,
             paste: true,
             live_preview: false,
@@ -175,6 +186,11 @@ mod tests {
         assert_eq!(settings.paragraph_style, "balanced");
         assert!(settings.voice_commands, "commands ship on");
         assert!(!settings.lists, "lists ship off");
+        assert!(
+            settings.corrections.is_empty(),
+            "no taught corrections by default"
+        );
+        assert!(!settings.developer_terms, "developer terms ship off");
         assert!(settings.learn_rhythm, "learning ships on");
     }
 
@@ -207,6 +223,8 @@ mod tests {
             onboarded: true,
             force_cpu: true,
             vocabulary: "Tirup, Whisper".to_owned(),
+            corrections: vec![crate::text::Correction::new("git hub", "GitHub")],
+            developer_terms: true,
         };
 
         settings.save(&path).unwrap();

@@ -36,6 +36,10 @@ pub struct FormatJob {
     /// Names and jargon to favour while recognizing. Context only; the
     /// formatter never rewrites finished text.
     pub vocabulary: String,
+    /// Taught corrections (and, when Developer terms is on, the preset),
+    /// applied to the finished text after formatting. User taught, so the
+    /// replacement is the request. Longest match wins.
+    pub corrections: Vec<draft_core::text::Correction>,
 }
 
 impl Default for FormatJob {
@@ -47,6 +51,7 @@ impl Default for FormatJob {
             lists: false,
             learn_rhythm: true,
             vocabulary: String::new(),
+            corrections: Vec::new(),
         }
     }
 }
@@ -399,7 +404,13 @@ fn run(
                     continue;
                 }
 
-                let text = format_final(&cleaned, &result, &job.format, &mut rhythm, &rhythm_path);
+                let formatted =
+                    format_final(&cleaned, &result, &job.format, &mut rhythm, &rhythm_path);
+                // Taught corrections run last, on finished text: they change
+                // word lengths, so they must never precede the segment
+                // alignment inside format_final. The live preview above stays
+                // uncorrected, like it stays unformatted.
+                let text = draft_core::text::apply_corrections(&formatted, &job.format.corrections);
                 if text.is_empty() || !draft_core::text::is_meaningful(&text) {
                     // Everything was scratched, or the rules produced nothing.
                     let _ = events.send(Event::Empty { elapsed });

@@ -144,6 +144,30 @@ takes a few seconds per clip. The method and raw reports are in
 - **Deleting my data.** Delete dictations from the History tab, or remove
   `%LOCALAPPDATA%\Draft4` to clear everything.
 
+## For developers
+
+Dictate prompts into Cursor, Claude Code, Codex, VS Code, or a terminal.
+Everything is transcribed on your PC, so prompts and code never upload first.
+
+- **Developer terms** (Settings, under Recognition). Favours developer names
+  while recognising and fixes the mishearings Whisper makes most often:
+  "git hub" becomes GitHub, "type script" becomes TypeScript.
+- **Taught corrections and snippets.** Say a trigger phrase, get the stored
+  text. A correction with a long written side is a spoken snippet:
+
+  ```shell
+  draftctl corrections add "run the checks" "cargo fmt --all && cargo test --workspace"
+  ```
+
+- **Vocabulary.** `draftctl vocabulary add "kubectl" "YourProjectName"` adds
+  names the recogniser favours. Changes apply the next time Draft starts.
+- **The CLI does the rest.** `draftctl transcribe` a WAV file, `draftctl bench`
+  the engine, `draftctl history search` past dictations.
+
+Formatting never changes a word. Corrections are the one deliberate
+exception, and you teach every one of them; the developer preset only
+applies when you turn it on, and your corrections win over it.
+
 ## Building from source
 
 You need Rust (stable), the Microsoft C++ Build Tools, CMake, and the Vulkan SDK.

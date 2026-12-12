@@ -142,7 +142,12 @@ pub fn for_paste(input: &str) -> String {
 
 /// A single taught correction: what the model tends to hear, and what should be
 /// written instead.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Taught by the user (through `draftctl corrections add`), so replacing words
+/// is the request, not a violation of the formatting contract. A long written
+/// side also makes a correction a spoken snippet: say the trigger phrase and
+/// the stored text is inserted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Correction {
     pub heard: String,
     pub written: String,
@@ -199,6 +204,91 @@ pub fn apply_corrections(input: &str, corrections: &[Correction]) -> String {
         }
     }
     out
+}
+
+/// Names and jargon a developer says often, handed to the recognizer as
+/// context (the initial prompt) when Developer terms is on. Spelling bias
+/// only; it never rewrites finished text.
+pub const DEVELOPER_VOCABULARY: &[&str] = &[
+    "Cursor",
+    "Claude Code",
+    "Codex",
+    "GitHub",
+    "VS Code",
+    "Visual Studio",
+    "TypeScript",
+    "JavaScript",
+    "Node.js",
+    "npm",
+    "Rust",
+    "Cargo",
+    "Docker",
+    "Kubernetes",
+    "PostgreSQL",
+    "SQLite",
+    "API",
+    "SDK",
+    "CLI",
+    "JSON",
+    "HTTP",
+    "WebSocket",
+    "localhost",
+    "Git",
+    "Linux",
+];
+
+/// The built in developer corrections: the misspellings Whisper reliably
+/// produces for common tool names, mapped to the name as it is written.
+/// Deliberately short and high confidence; a preset must never "fix" a word
+/// the speaker meant.
+pub fn developer_corrections() -> Vec<Correction> {
+    [
+        ("git hub", "GitHub"),
+        ("get hub", "GitHub"),
+        ("type script", "TypeScript"),
+        ("java script", "JavaScript"),
+        ("node js", "Node.js"),
+        ("vs code", "VS Code"),
+        ("v s code", "VS Code"),
+        ("claude code", "Claude Code"),
+        ("stack overflow", "Stack Overflow"),
+        ("postgress", "PostgreSQL"),
+        ("postgre s q l", "PostgreSQL"),
+        ("cube kubernetes", "Kubernetes"),
+        ("dockers", "Docker"),
+        ("visual studio code", "VS Code"),
+    ]
+    .into_iter()
+    .map(|(heard, written)| Correction::new(heard, written))
+    .collect()
+}
+
+/// The corrections that apply to a job: the user's taught corrections first,
+/// then the developer preset when Developer terms is on. On an equal-length
+/// tie the user's entry wins, because the sort in [`apply_corrections`] is
+/// stable and the user list was placed first.
+pub fn effective_corrections(user: &[Correction], developer_terms: bool) -> Vec<Correction> {
+    let mut effective = user.to_vec();
+    if developer_terms {
+        effective.extend(developer_corrections());
+    }
+    effective
+}
+
+/// The vocabulary string for a job: the user's own terms, plus the developer
+/// preset appended when Developer terms is on. Comma separated, the form the
+/// worker splits on.
+pub fn effective_vocabulary(user: &str, developer_terms: bool) -> String {
+    if !developer_terms {
+        return user.to_owned();
+    }
+    let preset = DEVELOPER_VOCABULARY.join(", ");
+    let user = user.trim().trim_end_matches(',');
+    if user.is_empty() {
+        preset
+    } else {
+        format!("{user}, {preset}")
+    }
 }
 
 /// Remove standalone English filler words while keeping sentence punctuation.
@@ -399,6 +489,41 @@ mod tests {
         assert!(is_meaningful("Hi."));
         assert!(is_meaningful("42"));
         assert!(is_meaningful("Привет"));
+    }
+
+    #[test]
+    fn developer_preset_fixes_common_tool_names() {
+        let corrections = effective_corrections(&[], true);
+        assert_eq!(
+            apply_corrections(
+                "push it to git hub with type script and vs code",
+                &corrections
+            ),
+            "push it to GitHub with TypeScript and VS Code"
+        );
+        // Off means off: the preset never leaks into a plain dictation.
+        assert_eq!(
+            apply_corrections("push it to git hub", &effective_corrections(&[], false)),
+            "push it to git hub"
+        );
+    }
+
+    #[test]
+    fn user_correction_wins_over_the_preset_on_a_tie() {
+        let user = vec![Correction::new("git hub", "git-hub (the cli)")];
+        let corrections = effective_corrections(&user, true);
+        assert_eq!(
+            apply_corrections("run git hub", &corrections),
+            "run git-hub (the cli)"
+        );
+    }
+
+    #[test]
+    fn developer_vocabulary_appends_without_duplicating_commas() {
+        assert!(effective_vocabulary("", true).starts_with("Cursor"));
+        let merged = effective_vocabulary("MyProject,", true);
+        assert!(merged.starts_with("MyProject, Cursor"), "{merged}");
+        assert_eq!(effective_vocabulary("MyProject", false), "MyProject");
     }
 
     #[test]

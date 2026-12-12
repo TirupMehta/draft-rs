@@ -40,6 +40,8 @@ fn run() -> Result<()> {
         Some("listen") => listen(&args[1..])?,
         Some("model") => model(&args[1..])?,
         Some("history") => history(&args[1..])?,
+        Some("corrections") => corrections(&args[1..])?,
+        Some("vocabulary") => vocabulary(&args[1..])?,
         Some("--version" | "-V") => println!("draft {VERSION}"),
         Some("--help" | "-h") => print_help(),
         Some(other) => {
@@ -72,6 +74,17 @@ Usage:
   draft history search <words>  Search transcripts
   draft history delete <id>     Delete one entry
   draft history clear           Delete every entry
+  draft corrections list        Show taught corrections
+  draft corrections add <heard> <written>
+                                Teach a replacement (or a spoken snippet)
+  draft corrections remove <heard>
+                                Forget one correction
+  draft corrections clear       Forget every correction
+  draft vocabulary list         Show your recognition vocabulary
+  draft vocabulary add <words>  Add names and jargon to favour
+  draft vocabulary remove <word>
+                                Drop one vocabulary word
+  draft vocabulary clear        Clear the vocabulary
   draft --version               Print the version
   draft --help                  Show this help
 
@@ -107,6 +120,14 @@ Model options:
 History options:
   --limit <n>                   Entries to show (default: 20)
   --json                        Print entries as JSON
+
+Corrections options:
+  Changes apply the next time Draft starts. A correction whose written side
+  is long is a spoken snippet: say the heard phrase, get the stored text.
+
+Vocabulary options:
+  Words are passed to the recognizer as context. Separate several words
+  with commas in one add, or add them one at a time.
 
 Listen options:
   --paste                       Insert the result at the current focus
@@ -158,7 +179,10 @@ fn transcribe(args: &[String]) -> Result<()> {
             "format: {} paragraph break(s), {} command(s), {} list item(s), prior median {} ms",
             formatted.breaks, formatted.commands, formatted.items, prior.median_gap_ms
         );
-        println!("{}", formatted.text);
+        let settings = open_settings();
+        let corrections =
+            text::effective_corrections(&settings.corrections, settings.developer_terms);
+        println!("{}", text::apply_corrections(&formatted.text, &corrections));
     } else {
         println!("{}", result.text);
     }
@@ -562,6 +586,175 @@ fn history(args: &[String]) -> Result<()> {
     }
 }
 
+fn open_settings() -> draft_core::settings::Settings {
+    draft_core::settings::Settings::load_or_default(&draft_core::settings::Settings::default_path())
+}
+
+fn save_settings(settings: &draft_core::settings::Settings) -> Result<()> {
+    let path = draft_core::settings::Settings::default_path();
+    settings.save(&path)?;
+    eprintln!(
+        "(takes effect the next time Draft starts; settings: {})",
+        path.display()
+    );
+    Ok(())
+}
+
+fn corrections(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let settings = open_settings();
+            if settings.corrections.is_empty() {
+                println!("No corrections taught yet.");
+                println!("Teach one: draft corrections add \"git hub\" \"GitHub\"");
+            } else {
+                for correction in &settings.corrections {
+                    println!("{:?} -> {:?}", correction.heard, correction.written);
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let heard = args
+                .get(1)
+                .context("corrections add needs the heard phrase")?;
+            let written = args
+                .get(2)
+                .context("corrections add needs the written text")?;
+            let written = if args.len() > 3 {
+                args[2..].join(" ")
+            } else {
+                written.clone()
+            };
+            if heard.trim().is_empty() || written.trim().is_empty() {
+                bail!("corrections add needs a heard phrase and written text");
+            }
+            let mut settings = open_settings();
+            // Re-adding a heard phrase replaces it, so a typo can be fixed by
+            // teaching the same phrase again.
+            settings
+                .corrections
+                .retain(|c| !c.heard.eq_ignore_ascii_case(heard));
+            settings.corrections.push(text::Correction::new(
+                heard.trim().to_owned(),
+                written.trim().to_owned(),
+            ));
+            save_settings(&settings)?;
+            println!("Taught: {heard:?} -> {written:?}");
+            Ok(())
+        }
+        Some("remove") => {
+            let heard = args
+                .get(1)
+                .context("corrections remove needs the heard phrase")?;
+            let mut settings = open_settings();
+            let before = settings.corrections.len();
+            settings
+                .corrections
+                .retain(|c| !c.heard.eq_ignore_ascii_case(heard));
+            if settings.corrections.len() == before {
+                bail!("no correction taught for {heard:?}");
+            }
+            save_settings(&settings)?;
+            println!("Forgot {heard:?}");
+            Ok(())
+        }
+        Some("clear") => {
+            let mut settings = open_settings();
+            let count = settings.corrections.len();
+            settings.corrections.clear();
+            save_settings(&settings)?;
+            println!("Cleared {count} corrections");
+            Ok(())
+        }
+        Some("--help" | "-h") => {
+            print_help();
+            Ok(())
+        }
+        Some(other) => {
+            bail!("unknown corrections command: {other} (try `draft corrections --help`)")
+        }
+    }
+}
+
+fn vocabulary(args: &[String]) -> Result<()> {
+    match args.first().map(String::as_str) {
+        None | Some("list") => {
+            let settings = open_settings();
+            let words = split_vocabulary(&settings.vocabulary);
+            if words.is_empty() {
+                println!("No vocabulary yet.");
+                println!("Add one: draft vocabulary add \"Muse\" \"kubectl\"");
+            } else {
+                for word in &words {
+                    println!("{word}");
+                }
+                if settings.developer_terms {
+                    eprintln!(
+                        "(Developer terms is on in Settings, so the built in developer vocabulary is added too.)"
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("add") => {
+            let added = args[1..]
+                .iter()
+                .flat_map(|arg| split_vocabulary(arg))
+                .collect::<Vec<_>>();
+            if added.is_empty() {
+                bail!("vocabulary add needs at least one word");
+            }
+            let mut settings = open_settings();
+            let mut words = split_vocabulary(&settings.vocabulary);
+            for word in added {
+                if !words.iter().any(|w| w.eq_ignore_ascii_case(&word)) {
+                    words.push(word);
+                }
+            }
+            settings.vocabulary = words.join(", ");
+            save_settings(&settings)?;
+            println!("Vocabulary: {}", settings.vocabulary);
+            Ok(())
+        }
+        Some("remove") => {
+            let word = args.get(1).context("vocabulary remove needs a word")?;
+            let mut settings = open_settings();
+            let mut words = split_vocabulary(&settings.vocabulary);
+            let before = words.len();
+            words.retain(|w| !w.eq_ignore_ascii_case(word));
+            if words.len() == before {
+                bail!("{word:?} is not in the vocabulary");
+            }
+            settings.vocabulary = words.join(", ");
+            save_settings(&settings)?;
+            println!("Vocabulary: {}", settings.vocabulary);
+            Ok(())
+        }
+        Some("clear") => {
+            let mut settings = open_settings();
+            let count = split_vocabulary(&settings.vocabulary).len();
+            settings.vocabulary.clear();
+            save_settings(&settings)?;
+            println!("Cleared {count} vocabulary words");
+            Ok(())
+        }
+        Some("--help" | "-h") => {
+            print_help();
+            Ok(())
+        }
+        Some(other) => bail!("unknown vocabulary command: {other} (try `draft vocabulary --help`)"),
+    }
+}
+
+fn split_vocabulary(value: &str) -> Vec<String> {
+    value
+        .split([',', '\n'])
+        .map(|word| word.trim().to_owned())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
 fn open_history() -> Result<draft_core::history::History> {
     let path = draft_core::paths::history_path();
     let history = draft_core::history::History::open(
@@ -652,6 +845,8 @@ fn listen(args: &[String]) -> Result<()> {
     let paste = options.paste;
     let hotkey = options.hotkey;
     let transcription = options.transcription;
+    let settings = open_settings();
+    let corrections = text::effective_corrections(&settings.corrections, settings.developer_terms);
 
     // The engine runs on its own worker so a new hold can start while the
     // previous clip is still decoding. Jobs stay in submission order.
@@ -664,6 +859,7 @@ fn listen(args: &[String]) -> Result<()> {
                 match engine.transcribe(&job.samples, &transcription) {
                     Ok(result) => {
                         let cleaned = text::clean_text(&result.text, false);
+                        let cleaned = text::apply_corrections(&cleaned, &corrections);
                         if cleaned.is_empty() || !text::is_meaningful(&cleaned) {
                             eprintln!(
                                 "[{}] empty in {:.0} ms",

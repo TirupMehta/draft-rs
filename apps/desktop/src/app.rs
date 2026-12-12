@@ -16,8 +16,8 @@ use draft_engine::{ComputeBackend, EngineTimings};
 use draft_hotkey::{HotkeyConfig, HotkeyEvent, HotkeyListener};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyWindowHandle, Context, Div, Entity, IntoElement,
-    Render, Rgba, Stateful, WeakEntity, Window, WindowAppearance, WindowControlArea, div,
-    prelude::*, px,
+    KeyDownEvent, Render, Rgba, ScrollHandle, ScrollWheelEvent, Stateful, WeakEntity, Window,
+    WindowAppearance, WindowControlArea, div, point, prelude::*, px,
 };
 use tray_icon::menu::MenuEvent;
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconEvent};
@@ -84,6 +84,113 @@ const UI_INTERVAL: Duration = Duration::from_millis(16);
 /// Level samples kept for the recording meter. The app only knows the current
 /// microphone level, so this is a real amplitude history and nothing more.
 const ENVELOPE_SAMPLES: usize = 96;
+/// Wheel scrolling runs at half the platform speed. Windows sends the user's
+/// lines-per-notch setting (three by default) and GPUI applies it verbatim,
+/// which reads as a lurch through short panes. Half speed still tracks
+/// high-resolution wheels and trackpads proportionally.
+const SCROLL_FACTOR: f32 = 0.5;
+/// One arrow press in a focused pane. A little over two body lines.
+const KEY_SCROLL_STEP: f32 = 56.0;
+/// One Page Down or Page Up press: most of a pane without losing your place.
+const KEY_SCROLL_PAGE: f32 = 320.0;
+
+/// Where a pane is gliding to. Wheel and key scrolls retarget the glide
+/// instead of moving the pane instantly; the poll loop eases the real
+/// offset toward the target a few times a second until it settles. The
+/// glide owns nothing while it is settled, so an idle window still costs
+/// nothing, and a scrollbar drag (which moves the offset behind our back)
+/// cancels it by mismatch rather than fighting the pointer.
+#[derive(Debug, Default)]
+struct ScrollGlide {
+    target: Option<f32>,
+    applied: Option<f32>,
+}
+
+impl ScrollGlide {
+    fn set_target(&mut self, handle: &ScrollHandle, absolute: f32) {
+        let max = f32::from(handle.max_offset().height);
+        let mut next = absolute.max(0.0);
+        if max > 0.0 && next > max {
+            next = max;
+        }
+        self.target = Some(next);
+    }
+
+    fn retarget(&mut self, handle: &ScrollHandle, delta: f32) {
+        let base = self.target.unwrap_or_else(|| f32::from(handle.offset().y));
+        self.set_target(handle, base + delta);
+    }
+
+    fn wheel(&mut self, handle: &ScrollHandle, event: &ScrollWheelEvent, window: &Window) {
+        let delta = event.delta.pixel_delta(window.line_height());
+        self.retarget(handle, f32::from(delta.y) * SCROLL_FACTOR);
+    }
+
+    /// Arrow and page keys for a focused pane. Returns true when the key
+    /// scrolled, so the caller can keep it from doing anything else.
+    fn key(&mut self, handle: &ScrollHandle, event: &KeyDownEvent) -> bool {
+        let max = f32::from(handle.max_offset().height);
+        let base = self.target.unwrap_or_else(|| f32::from(handle.offset().y));
+        let absolute = match event.keystroke.key.as_str() {
+            "down" => Some(base + KEY_SCROLL_STEP),
+            "up" => Some(base - KEY_SCROLL_STEP),
+            "pagedown" => Some(base + KEY_SCROLL_PAGE),
+            "pageup" => Some(base - KEY_SCROLL_PAGE),
+            "home" => Some(0.0),
+            "end" => Some(max),
+            _ => None,
+        };
+        match absolute {
+            Some(next) => {
+                self.set_target(handle, next);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Back to the top now, glide forgotten.
+    fn snap_top(&mut self, handle: &ScrollHandle) {
+        handle.set_offset(point(handle.offset().x, px(0.0)));
+        self.target = None;
+        self.applied = Some(0.0);
+    }
+
+    /// One poll tick of the glide. True when the offset moved and the
+    /// window should repaint.
+    fn step(&mut self, handle: &ScrollHandle, animate: bool) -> bool {
+        let Some(target) = self.target else {
+            return false;
+        };
+        let offset = handle.offset();
+        let current = f32::from(offset.y);
+        if let Some(applied) = self.applied {
+            if (current - applied).abs() > 0.75 {
+                // Something else moved the pane (a scrollbar drag). Follow
+                // it instead of pulling it back.
+                self.target = None;
+                self.applied = Some(current);
+                return false;
+            }
+        }
+        let next = if animate {
+            let candidate = current + (target - current) * 0.3;
+            if (target - candidate).abs() < 0.5 {
+                target
+            } else {
+                candidate
+            }
+        } else {
+            target
+        };
+        handle.set_offset(point(offset.x, px(next)));
+        self.applied = Some(next);
+        if (target - next).abs() < f32::EPSILON {
+            self.target = None;
+        }
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -174,6 +281,7 @@ impl Section {
 /// drawing surface and there is no path to a fullscreen layout.
 pub(crate) const WINDOW_SIZE: (f32, f32) = (680.0, 500.0);
 
+const AUTHOR_URL: &str = "https://tirup.in";
 const GITHUB_URL: &str = "https://github.com/TirupMehta";
 const X_URL: &str = "https://x.com/TirupMehta";
 
@@ -284,7 +392,26 @@ pub struct DraftApp {
     hud_at: Instant,
     ui_at: Instant,
     hud_visible: bool,
+    /// The pill is playing its exit and the window hides when the deadline
+    /// passes. A new capture before then cancels the exit.
+    hud_exiting: bool,
+    hud_hide_at: Option<Instant>,
     hud_hwnd: Option<isize>,
+    /// Bumped when the phase changes, so the state column re-enters with the
+    /// same fade the views use instead of swapping in one frame.
+    phase_serial: u64,
+    /// Bumped when a transcript lands, so the result row arrives the same way.
+    result_serial: u64,
+    /// Bumped when a live preview first appears in the window.
+    partial_serial: u64,
+    /// Scroll state for the two long panes, so wheel speed can be scaled and
+    /// a pane can be returned to the top when its content changes. Each pane
+    /// also has a glide: wheel and key scrolls move the target, and the poll
+    /// loop eases the real offset toward it.
+    settings_scroll: ScrollHandle,
+    settings_glide: ScrollGlide,
+    history_scroll: ScrollHandle,
+    history_glide: ScrollGlide,
     main_window: Option<AnyWindowHandle>,
     main_hwnd: Option<isize>,
     tray: Option<TrayIcon>,
@@ -450,6 +577,10 @@ impl DraftApp {
         );
         motion.set("toggle-state:lists", if settings.lists { 1.0 } else { 0.0 });
         motion.set(
+            "toggle-state:developer-terms",
+            if settings.developer_terms { 1.0 } else { 0.0 },
+        );
+        motion.set(
             "toggle-state:rhythm",
             if settings.learn_rhythm { 1.0 } else { 0.0 },
         );
@@ -504,6 +635,15 @@ impl DraftApp {
             hud_at: Instant::now(),
             ui_at: Instant::now(),
             hud_visible: false,
+            hud_exiting: false,
+            hud_hide_at: None,
+            phase_serial: 0,
+            result_serial: 0,
+            partial_serial: 0,
+            settings_scroll: ScrollHandle::new(),
+            settings_glide: ScrollGlide::default(),
+            history_scroll: ScrollHandle::new(),
+            history_glide: ScrollGlide::default(),
             hud_hwnd: None,
             main_window: None,
             main_hwnd: None,
@@ -625,6 +765,15 @@ impl DraftApp {
             changed = true;
         }
         if self.motion.advance() {
+            changed = true;
+        }
+        // Pane glides run on the poll clock: a wheel flick settles in about
+        // a tenth of a second, and a settled pane costs no repaint at all.
+        if self
+            .settings_glide
+            .step(&self.settings_scroll, self.animate)
+            || self.history_glide.step(&self.history_scroll, self.animate)
+        {
             changed = true;
         }
         self.maybe_preview();
@@ -932,13 +1081,41 @@ impl DraftApp {
                 self.hud_bars(),
                 self.recording_started.map(elapsed_label),
                 self.palette,
+                self.animate,
             )),
             Phase::Transcribing => Some(HudSnapshot::transcribing(
-                (self.clock.elapsed().as_millis() / 140 % 3) as u8,
+                (self.clock.elapsed().as_millis() % 420) as f32 / 140.0,
                 self.palette,
+                self.animate,
             )),
             Phase::Loading | Phase::Ready | Phase::Error => None,
         };
+
+        // The pill is leaving: hold the window open until its exit finishes,
+        // then hide it. A capture that starts again in that window cancels
+        // the exit and the pill simply comes back.
+        if self.hud_exiting {
+            if snapshot.is_some() {
+                self.hud_exiting = false;
+                self.hud_hide_at = None;
+            } else {
+                if self
+                    .hud_hide_at
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    self.hud_exiting = false;
+                    self.hud_hide_at = None;
+                    self.hud_snapshot = None;
+                    self.hud.update(cx, |hud, cx| hud.set(None, cx));
+                    if let Some(hwnd) = self.hud_hwnd {
+                        window_control::set_hud_visible(hwnd, false);
+                    }
+                    self.hud_visible = false;
+                }
+                return;
+            }
+        }
+
         if snapshot == self.hud_snapshot {
             return;
         }
@@ -947,11 +1124,24 @@ impl DraftApp {
         let visible = snapshot.is_some();
         self.hud_snapshot = snapshot.clone();
         self.hud.update(cx, |hud, cx| hud.set(snapshot, cx));
-        if visible != was_visible {
+        if visible && !was_visible {
             if let Some(hwnd) = self.hud_hwnd {
-                window_control::set_hud_visible(hwnd, visible);
+                window_control::set_hud_visible(hwnd, true);
             }
-            self.hud_visible = visible;
+            self.hud_visible = true;
+        } else if !visible && was_visible {
+            if self.animate {
+                // DraftHud has started the exit; the deadline above hides
+                // the window when the animation completes.
+                self.hud_exiting = true;
+                self.hud_hide_at =
+                    Some(Instant::now() + Duration::from_millis(crate::hud::EXIT_MS));
+            } else {
+                if let Some(hwnd) = self.hud_hwnd {
+                    window_control::set_hud_visible(hwnd, false);
+                }
+                self.hud_visible = false;
+            }
         }
     }
 
@@ -1094,6 +1284,9 @@ impl DraftApp {
                     && self.phase == Phase::Listening
                     && !text.trim().is_empty()
                 {
+                    if self.partial.is_none() {
+                        self.partial_serial = self.partial_serial.wrapping_add(1);
+                    }
                     self.partial = Some(text);
                 }
             }
@@ -1134,6 +1327,7 @@ impl DraftApp {
                     pasted,
                     paste_error,
                 });
+                self.result_serial = self.result_serial.wrapping_add(1);
                 self.partial = None;
                 self.notice = None;
                 self.refresh_phase();
@@ -1232,7 +1426,14 @@ impl DraftApp {
                         commands: self.settings.voice_commands,
                         lists: self.settings.lists,
                         learn_rhythm: self.settings.learn_rhythm,
-                        vocabulary: self.settings.vocabulary.clone(),
+                        vocabulary: draft_core::text::effective_vocabulary(
+                            &self.settings.vocabulary,
+                            self.settings.developer_terms,
+                        ),
+                        corrections: draft_core::text::effective_corrections(
+                            &self.settings.corrections,
+                            self.settings.developer_terms,
+                        ),
                     },
                 };
                 // Announce the final before it enters the queue so the worker
@@ -1266,20 +1467,21 @@ impl DraftApp {
     }
 
     fn refresh_phase(&mut self) {
-        if self.hotkey_error.is_some() {
-            self.phase = Phase::Error;
+        let next = if self.hotkey_error.is_some() {
+            Phase::Error
+        } else if !self.engine_ready {
             return;
-        }
-        if !self.engine_ready {
-            return;
-        }
-        self.phase = if self.recorder.is_some() {
+        } else if self.recorder.is_some() {
             Phase::Listening
         } else if self.pending_jobs > 0 {
             Phase::Transcribing
         } else {
             Phase::Ready
         };
+        if next != self.phase {
+            self.phase = next;
+            self.phase_serial = self.phase_serial.wrapping_add(1);
+        }
     }
 
     /// The palette for this frame. In `System` mode the window follows the
@@ -1315,6 +1517,10 @@ impl DraftApp {
         );
         // A pending "delete everything" confirmation never survives leaving.
         self.history_confirm_clear = false;
+        // Each view opens at its top. The panes keep their handles between
+        // visits, and landing mid-pane on a shorter section reads as a bug.
+        self.settings_glide.snap_top(&self.settings_scroll);
+        self.history_glide.snap_top(&self.history_scroll);
         cx.notify();
     }
 
@@ -1324,6 +1530,8 @@ impl DraftApp {
         }
         self.section = section;
         self.view_serial = self.view_serial.wrapping_add(1);
+        // Sections share one pane; a new one starts at its top.
+        self.settings_glide.snap_top(&self.settings_scroll);
         for (index, key) in SECTION_KEYS.iter().enumerate() {
             let selected = index == section.index();
             self.motion.set_hover(key, if selected { 1.0 } else { 0.0 });
@@ -1442,6 +1650,24 @@ impl DraftApp {
             "Lists are on. Say make a list, or count items out loud.".to_owned()
         } else {
             "Lists are off. Items stay in one paragraph.".to_owned()
+        });
+        cx.notify();
+    }
+
+    fn set_developer_terms(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.settings.developer_terms == enabled {
+            return;
+        }
+        self.settings.developer_terms = enabled;
+        self.motion.set_hover(
+            "toggle-state:developer-terms",
+            if enabled { 1.0 } else { 0.0 },
+        );
+        self.save_settings();
+        self.notice = Some(if enabled {
+            "Developer terms are on. GitHub, TypeScript and friends now spell right.".to_owned()
+        } else {
+            "Developer terms are off. Your own corrections still apply.".to_owned()
         });
         cx.notify();
     }
@@ -1569,14 +1795,28 @@ impl DraftApp {
     /// The everyday surface. One focal state, one line of guidance, and
     /// nothing else competing for attention.
     fn dictate_view(&mut self, palette: &theme::Palette, cx: &mut Context<Self>) -> Div {
-        let state = self.state_block(palette, cx);
+        // A phase change re-enters the state column with the same fade the
+        // views arrive with, instead of swapping headline and timer in one
+        // frame. On a view switch this animation is already settled, so the
+        // outer entrance carries that moment alone.
+        let state = entrance(
+            self.animate,
+            self.phase_serial,
+            "state-enter",
+            self.state_block(palette, cx),
+        );
         let recent = self.recent_panel(palette, cx);
         let mut below = div().flex().flex_col().gap(px(6.0)).w_full();
         if let Some(last) = &self.last {
             // The recent list already echoes the text; the result row stays for
             // what only it knows: a failed paste, or a device with no history.
             if last.paste_error.is_some() || !self.has_recent_history() {
-                below = below.child(self.result_block(palette, last, cx));
+                below = below.child(entrance(
+                    self.animate,
+                    self.result_serial,
+                    "result-enter",
+                    self.result_block(palette, last, cx),
+                ));
             }
         }
         if let Some(notice) = &self.notice {
@@ -1744,7 +1984,10 @@ impl DraftApp {
                 );
                 parts.push(secondary(palette, "Release to transcribe.").into_any_element());
                 if let Some(partial) = self.partial.as_deref() {
-                    parts.push(
+                    parts.push(entrance(
+                        self.animate,
+                        self.partial_serial,
+                        "partial-enter",
                         div()
                             .w_full()
                             .p(px(10.0))
@@ -1753,9 +1996,8 @@ impl DraftApp {
                             .text_size(px(theme::type_size::BODY))
                             .line_height(px(theme::line::BODY))
                             .text_color(palette.text)
-                            .child(partial_preview(partial))
-                            .into_any_element(),
-                    );
+                            .child(partial_preview(partial)),
+                    ));
                 }
             }
             Phase::Transcribing => {
@@ -2015,11 +2257,21 @@ impl DraftApp {
                         .text_color(palette.tertiary)
                         .child(relative_time(created_at_ms, now)),
                 );
-            list = list.child(pressable(
-                app.clone(),
-                key.clone(),
-                hoverable(app.clone(), key, row),
-            ));
+            let row = pressable(app.clone(), key.clone(), hoverable(app.clone(), key, row));
+            // The newest dictation lands at the top; let it arrive with the
+            // same fade as everything else instead of displacing the list.
+            // Older rows keep the serial they were born with, so they never
+            // replay it.
+            list = list.child(if index == 0 {
+                entrance(
+                    self.animate,
+                    created_at_ms.max(0) as u64,
+                    "recent-enter",
+                    row,
+                )
+            } else {
+                row.into_any_element()
+            });
         }
 
         let all_hover = self.motion.hover("recent:all");
@@ -2859,7 +3111,19 @@ impl DraftApp {
                     .min_h(px(0.0))
                     .px(px(theme::space::XXL))
                     .py(px(theme::space::XL))
+                    .track_scroll(&self.history_scroll)
                     .overflow_y_scroll()
+                    .focusable()
+                    .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                        this.history_glide
+                            .wheel(&this.history_scroll, event, window);
+                        cx.stop_propagation();
+                    }))
+                    .on_key_down(cx.listener(|this, event, window, _cx| {
+                        if this.history_glide.key(&this.history_scroll, event) {
+                            window.prevent_default();
+                        }
+                    }))
                     .child(pane),
             ))
     }
@@ -2930,7 +3194,19 @@ impl DraftApp {
                             .min_w(px(0.0))
                             .px(px(theme::space::XXL))
                             .py(px(theme::space::XL))
+                            .track_scroll(&self.settings_scroll)
                             .overflow_y_scroll()
+                            .focusable()
+                            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                                this.settings_glide
+                                    .wheel(&this.settings_scroll, event, window);
+                                cx.stop_propagation();
+                            }))
+                            .on_key_down(cx.listener(|this, event, window, _cx| {
+                                if this.settings_glide.key(&this.settings_scroll, event) {
+                                    window.prevent_default();
+                                }
+                            }))
                             .child(pane),
                     )),
             )
@@ -3513,6 +3789,33 @@ impl DraftApp {
             );
         }
 
+        let developer_terms = self
+            .toggle(
+                &app,
+                palette,
+                "toggle:developer-terms",
+                "toggle-state:developer-terms",
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let enabled = !this.settings.developer_terms;
+                this.set_developer_terms(enabled, cx);
+            }));
+
+        let corrections_count = self.settings.corrections.len();
+        let corrections_detail = if corrections_count == 0 {
+            "None taught yet. Run draftctl corrections add \"git hub\" \"GitHub\" in a terminal."
+                .to_owned()
+        } else {
+            format!(
+                "{} taught. Manage them with draftctl corrections list.",
+                if corrections_count == 1 {
+                    "1 correction".to_owned()
+                } else {
+                    format!("{corrections_count} corrections")
+                }
+            )
+        };
+
         vec![
             setting_block(
                 palette,
@@ -3552,6 +3855,27 @@ impl DraftApp {
                     .text_size(px(theme::type_size::SMALL))
                     .text_color(palette.secondary)
                     .child(backend),
+            )
+            .into_any_element(),
+            setting_row(
+                palette,
+                "Developer terms",
+                "Tool names spell right: GitHub, TypeScript, VS Code. Your own corrections always win.",
+                developer_terms,
+            )
+            .into_any_element(),
+            setting_block(
+                palette,
+                "Taught corrections and snippets",
+                &corrections_detail,
+                div()
+                    .font_family(theme::text_font())
+                    .text_size(px(theme::type_size::META))
+                    .line_height(px(15.0))
+                    .text_color(palette.tertiary)
+                    .child(
+                        "Say a trigger phrase, get the stored text. A correction whose written side is long is a spoken snippet.",
+                    ),
             )
             .into_any_element(),
         ]
@@ -3840,10 +4164,23 @@ impl DraftApp {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
                             .text_size(px(theme::type_size::META))
                             .line_height(px(theme::line::META))
                             .text_color(palette.tertiary)
-                            .child("Designed and built by Tirup Mehta"),
+                            .child("Designed and built by")
+                            .child(
+                                div()
+                                    .id("open-author")
+                                    .text_color(palette.secondary)
+                                    .cursor_pointer()
+                                    .hover(|style| style.text_color(palette.text))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(AUTHOR_URL)))
+                                    .child("Tirup Mehta"),
+                            ),
                     ),
             )
             .child(div().flex_1())
