@@ -44,6 +44,16 @@ pub struct Settings {
     /// (GitHub, TypeScript, VS Code). Off by default; user corrections win
     /// over the preset on a tie.
     pub developer_terms: bool,
+    /// Whether Draft fetches `version.json` once a day to look for a newer
+    /// release. The fetch sends nothing; turning this off still leaves the
+    /// manual check in Settings. On by default (asked for explicitly).
+    pub auto_update_check: bool,
+    /// When the last update check completed, in epoch milliseconds. Zero
+    /// means never. Drives the once-a-day automatic check.
+    pub update_last_checked_ms: i64,
+    /// A version the user chose to skip. Automatic checks stay quiet about
+    /// it; a manual check still reports it honestly.
+    pub update_skipped_version: Option<String>,
     /// The preferred input device name. `None` uses the system default.
     pub microphone: Option<String>,
     /// Whether a finished transcript is pasted at the cursor.
@@ -90,6 +100,9 @@ impl Default for Settings {
             vocabulary: String::new(),
             corrections: Vec::new(),
             developer_terms: false,
+            auto_update_check: true,
+            update_last_checked_ms: 0,
+            update_skipped_version: None,
             microphone: None,
             paste: true,
             live_preview: false,
@@ -191,6 +204,9 @@ mod tests {
             "no taught corrections by default"
         );
         assert!(!settings.developer_terms, "developer terms ship off");
+        assert!(settings.auto_update_check, "daily update checks ship on");
+        assert_eq!(settings.update_last_checked_ms, 0);
+        assert_eq!(settings.update_skipped_version, None);
         assert!(settings.learn_rhythm, "learning ships on");
     }
 
@@ -225,6 +241,9 @@ mod tests {
             vocabulary: "Tirup, Whisper".to_owned(),
             corrections: vec![crate::text::Correction::new("git hub", "GitHub")],
             developer_terms: true,
+            auto_update_check: false,
+            update_last_checked_ms: 1_700_000_000_000,
+            update_skipped_version: Some("4.2.0".to_owned()),
         };
 
         settings.save(&path).unwrap();

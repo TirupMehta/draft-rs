@@ -27,6 +27,7 @@ use crate::motion::Motion;
 use crate::startup;
 use crate::theme;
 use crate::tray;
+use crate::updater::{self, UpdateEvent};
 use crate::window_control;
 use crate::worker::{self, FormatJob, Job};
 
@@ -318,6 +319,19 @@ fn initial_section() -> Section {
     Section::Dictation
 }
 
+/// Where the update check stands, for the Advanced pane. Every variant is
+/// a real outcome of a real fetch or download; nothing here is simulated.
+#[derive(Clone)]
+enum UpdateState {
+    Idle,
+    Checking,
+    Latest,
+    Available(draft_core::update::UpdateInfo),
+    Downloading { done: u64, total: u64 },
+    Downloaded(PathBuf),
+    Failed(String),
+}
+
 struct LastResult {
     text: String,
     engine_ms: u128,
@@ -412,6 +426,15 @@ pub struct DraftApp {
     settings_glide: ScrollGlide,
     history_scroll: ScrollHandle,
     history_glide: ScrollGlide,
+    update_sender: Sender<UpdateEvent>,
+    update_events: Receiver<UpdateEvent>,
+    update_state: UpdateState,
+    /// Whether the in-flight check was asked for by the user (the button)
+    /// rather than the daily automatic check. Manual checks report even a
+    /// skipped version; automatic ones respect the skip.
+    update_manual: bool,
+    /// The automatic check fires once per run at most.
+    update_check_started: bool,
     main_window: Option<AnyWindowHandle>,
     main_hwnd: Option<isize>,
     tray: Option<TrayIcon>,
@@ -485,6 +508,11 @@ impl DraftApp {
             backend,
         });
         let (clipboard_sender, clipboard_notices) = channel();
+        let (update_sender, update_events) = channel();
+        // A finished update leaves its throwaway helper copy behind; it is
+        // unlocked now that the helper process is gone, so clear it. If a
+        // helper is somehow still running the removal simply fails.
+        let _ = std::fs::remove_file(draft_core::update::updates_dir().join("draft-helper.exe"));
         // Measured off the UI thread, once; the picker reads it when opened.
         std::thread::spawn(|| {
             let _ = RECOMMENDED_MODEL.set(worker::recommended_for_this_pc().id);
@@ -581,6 +609,10 @@ impl DraftApp {
             if settings.developer_terms { 1.0 } else { 0.0 },
         );
         motion.set(
+            "toggle-state:update-auto",
+            if settings.auto_update_check { 1.0 } else { 0.0 },
+        );
+        motion.set(
             "toggle-state:rhythm",
             if settings.learn_rhythm { 1.0 } else { 0.0 },
         );
@@ -644,6 +676,11 @@ impl DraftApp {
             settings_glide: ScrollGlide::default(),
             history_scroll: ScrollHandle::new(),
             history_glide: ScrollGlide::default(),
+            update_sender,
+            update_events,
+            update_state: UpdateState::Idle,
+            update_manual: false,
+            update_check_started: false,
             hud_hwnd: None,
             main_window: None,
             main_hwnd: None,
@@ -730,6 +767,21 @@ impl DraftApp {
         while let Ok(message) = self.clipboard_notices.try_recv() {
             self.notice = Some(message);
             changed = true;
+        }
+        while let Ok(event) = self.update_events.try_recv() {
+            self.handle_update_event(event, cx);
+            changed = true;
+        }
+        // The daily automatic check fires once per run, after the first
+        // poll, and only when the last completed check is a day old.
+        if !self.update_check_started {
+            self.update_check_started = true;
+            let now = draft_core::history::now_ms();
+            if self.settings.auto_update_check
+                && now - self.settings.update_last_checked_ms >= updater::CHECK_INTERVAL_MS
+            {
+                self.start_update_check(false, cx);
+            }
         }
         if self
             .level_test
@@ -1670,6 +1722,137 @@ impl DraftApp {
             "Developer terms are off. Your own corrections still apply.".to_owned()
         });
         cx.notify();
+    }
+
+    fn set_auto_update(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.settings.auto_update_check == enabled {
+            return;
+        }
+        self.settings.auto_update_check = enabled;
+        self.motion
+            .set_hover("toggle-state:update-auto", if enabled { 1.0 } else { 0.0 });
+        self.save_settings();
+        self.notice = Some(if enabled {
+            "Draft will check draft.tirup.in once a day for a newer version.".to_owned()
+        } else {
+            "Automatic update checks are off. Check manually in Settings, Advanced.".to_owned()
+        });
+        cx.notify();
+    }
+
+    /// Start a version check on its own thread. A check already running, or
+    /// a download in flight, keeps the current state instead of racing it.
+    fn start_update_check(&mut self, manual: bool, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_state,
+            UpdateState::Checking | UpdateState::Downloading { .. }
+        ) {
+            return;
+        }
+        self.update_manual = manual;
+        self.update_state = UpdateState::Checking;
+        updater::spawn_check(self.update_sender.clone());
+        cx.notify();
+    }
+
+    fn handle_update_event(&mut self, event: UpdateEvent, cx: &mut Context<Self>) {
+        match event {
+            UpdateEvent::Checked(result) => {
+                match result {
+                    Ok(Some(info)) => {
+                        self.settings.update_last_checked_ms = draft_core::history::now_ms();
+                        self.save_settings();
+                        let skipped = self.settings.update_skipped_version.as_deref()
+                            == Some(info.version.as_str());
+                        if skipped && !self.update_manual {
+                            self.update_state = UpdateState::Latest;
+                        } else {
+                            self.notice = Some(format!(
+                                "Draft {} is available. Open Settings, then Advanced, to update.",
+                                info.version
+                            ));
+                            self.update_state = UpdateState::Available(info);
+                        }
+                    }
+                    Ok(None) => {
+                        self.settings.update_last_checked_ms = draft_core::history::now_ms();
+                        self.save_settings();
+                        self.update_state = UpdateState::Latest;
+                        if self.update_manual {
+                            self.notice = Some(format!(
+                                "Draft {} is the latest version.",
+                                env!("CARGO_PKG_VERSION")
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "update check failed");
+                        self.update_state = UpdateState::Failed(error);
+                    }
+                }
+                self.update_manual = false;
+            }
+            UpdateEvent::Progress(done, total) => {
+                self.update_state = UpdateState::Downloading { done, total };
+            }
+            UpdateEvent::Downloaded(path) => {
+                self.notice = Some(
+                    "Update downloaded and verified. Install it from Settings, then Advanced."
+                        .to_owned(),
+                );
+                self.update_state = UpdateState::Downloaded(path);
+            }
+            UpdateEvent::DownloadFailed(error) => {
+                tracing::warn!(%error, "update download failed");
+                self.update_state = UpdateState::Failed(error);
+            }
+        }
+        cx.notify();
+    }
+
+    fn start_update_download(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Available(info) = &self.update_state else {
+            return;
+        };
+        let info = info.clone();
+        self.update_state = UpdateState::Downloading {
+            done: 0,
+            total: info.size_bytes,
+        };
+        updater::spawn_download(self.update_sender.clone(), info);
+        cx.notify();
+    }
+
+    fn skip_update(&mut self, cx: &mut Context<Self>) {
+        let skipped = match &self.update_state {
+            UpdateState::Available(info) => Some(info.version.clone()),
+            _ => None,
+        };
+        if let Some(version) = skipped {
+            self.settings.update_skipped_version = Some(version.clone());
+            self.save_settings();
+            self.notice = Some(format!("Draft {version} won't be offered again."));
+        }
+        self.update_state = UpdateState::Latest;
+        cx.notify();
+    }
+
+    /// Hand the verified installer to a detached copy of this exe, then
+    /// quit. The helper waits for this process to release the exe, installs
+    /// silently, and relaunches Draft in the tray.
+    fn install_update(&mut self, cx: &mut Context<Self>) {
+        let UpdateState::Downloaded(path) = &self.update_state else {
+            return;
+        };
+        let path = path.clone();
+        match updater::spawn_installer(&path) {
+            Ok(()) => cx.quit(),
+            Err(error) => {
+                self.update_state =
+                    UpdateState::Failed(format!("could not start the installer: {error}"));
+                cx.notify();
+            }
+        }
     }
 
     fn set_learn_rhythm(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -4105,8 +4288,127 @@ impl DraftApp {
             .text_color(palette.secondary)
             .child("draftctl model install");
 
+        let update_toggle = self
+            .toggle(
+                &app,
+                palette,
+                "toggle:update-auto",
+                "toggle-state:update-auto",
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let enabled = !this.settings.auto_update_check;
+                this.set_auto_update(enabled, cx);
+            }));
+
+        // The update block says only what the last real check or download
+        // did. Buttons follow the state; nothing is ever offered that the
+        // client cannot actually do next.
+        let update_detail = match &self.update_state {
+            UpdateState::Idle => {
+                if self.settings.auto_update_check {
+                    "Draft checks draft.tirup.in once a day for a newer version.".to_owned()
+                } else {
+                    "Automatic checks are off. Check any time.".to_owned()
+                }
+            }
+            UpdateState::Checking => "Checking draft.tirup.in for a newer version…".to_owned(),
+            UpdateState::Latest => {
+                format!("Draft {} is the latest version.", env!("CARGO_PKG_VERSION"))
+            }
+            UpdateState::Available(info) => format!("Draft {} is available.", info.version),
+            UpdateState::Downloading { .. } => {
+                "Downloading the installer. It is verified before it can run.".to_owned()
+            }
+            UpdateState::Downloaded(_) => {
+                "Downloaded and verified. Installing restarts Draft.".to_owned()
+            }
+            UpdateState::Failed(message) => {
+                format!("Last update attempt failed: {}", preview(message))
+            }
+        };
+
+        let mut update_body = div().flex().flex_col().gap(px(theme::space::SM));
+        if let UpdateState::Downloading { done, total } = &self.update_state {
+            let fraction = if *total > 0 {
+                *done as f32 / *total as f32
+            } else {
+                0.0
+            };
+            update_body = update_body
+                .child(
+                    div()
+                        .w(px(300.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(palette.track)
+                        .child(
+                            div()
+                                .h_full()
+                                .w(px(300.0 * fraction))
+                                .rounded_full()
+                                .bg(palette.accent),
+                        ),
+                )
+                .child(div().text_color(palette.tertiary).child(format!(
+                    "{} of {} MB",
+                    done / 1_000_000,
+                    total / 1_000_000
+                )));
+        }
+        let mut update_buttons = div().flex().items_center().gap(px(theme::space::SM));
+        match &self.update_state {
+            UpdateState::Available(info) => {
+                let version = info.version.clone();
+                update_buttons = update_buttons
+                    .child(
+                        self.text_button(
+                            &app,
+                            palette,
+                            "button:update-download",
+                            format!("Download {version}"),
+                        )
+                        .id("update-download")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_update_download(cx))),
+                    )
+                    .child(
+                        self.text_button(&app, palette, "button:update-skip", "Skip this version")
+                            .id("update-skip")
+                            .on_click(cx.listener(|this, _, _, cx| this.skip_update(cx))),
+                    );
+            }
+            UpdateState::Downloaded(_) => {
+                update_buttons = update_buttons.child(
+                    self.text_button(
+                        &app,
+                        palette,
+                        "button:update-install",
+                        "Install and restart",
+                    )
+                    .id("update-install")
+                    .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                );
+            }
+            UpdateState::Checking | UpdateState::Downloading { .. } => {}
+            UpdateState::Idle | UpdateState::Latest | UpdateState::Failed(_) => {
+                update_buttons = update_buttons.child(
+                    self.text_button(&app, palette, "button:update-check", "Check now")
+                        .id("update-check")
+                        .on_click(cx.listener(|this, _, _, cx| this.start_update_check(true, cx))),
+                );
+            }
+        }
+        update_body = update_body.child(update_buttons);
+
         vec![
             metrics.into_any_element(),
+            setting_block(palette, "Updates", &update_detail, update_body).into_any_element(),
+            setting_row(
+                palette,
+                "Automatic update check",
+                "Once a day from draft.tirup.in. Sends nothing; the manual check above always works.",
+                update_toggle,
+            )
+            .into_any_element(),
             setting_row(palette, "Logs", "Diagnostics from the last sessions.", open)
                 .into_any_element(),
             setting_row(

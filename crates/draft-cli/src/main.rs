@@ -42,6 +42,7 @@ fn run() -> Result<()> {
         Some("history") => history(&args[1..])?,
         Some("corrections") => corrections(&args[1..])?,
         Some("vocabulary") => vocabulary(&args[1..])?,
+        Some("update") => update_cmd(&args[1..])?,
         Some("--version" | "-V") => println!("draft {VERSION}"),
         Some("--help" | "-h") => print_help(),
         Some(other) => {
@@ -85,6 +86,7 @@ Usage:
   draft vocabulary remove <word>
                                 Drop one vocabulary word
   draft vocabulary clear        Clear the vocabulary
+  draft update check            Check draft.tirup.in for a newer Draft
   draft --version               Print the version
   draft --help                  Show this help
 
@@ -128,6 +130,10 @@ Corrections options:
 Vocabulary options:
   Words are passed to the recognizer as context. Separate several words
   with commas in one add, or add them one at a time.
+
+Update options:
+  --url <url>                   Version file to fetch (default: the project
+                                site; env DRAFT_UPDATE_URL also overrides)
 
 Listen options:
   --paste                       Insert the result at the current focus
@@ -745,6 +751,46 @@ fn vocabulary(args: &[String]) -> Result<()> {
         }
         Some(other) => bail!("unknown vocabulary command: {other} (try `draft vocabulary --help`)"),
     }
+}
+
+/// `draftctl update check [--url <version.json URL>]`: fetch the published
+/// version file and say whether it is newer than this build. The app's
+/// Settings pane runs the same check; this exists so scripts (and release
+/// smoke tests against a local server) can ask the same question.
+fn update_cmd(args: &[String]) -> Result<()> {
+    let mut url = draft_core::update::endpoint_url();
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--url" => {
+                url = args
+                    .get(index + 1)
+                    .context("--url needs a version.json URL")?
+                    .clone();
+                index += 2;
+            }
+            "--help" | "-h" => {
+                print_help();
+                return Ok(());
+            }
+            other if !other.starts_with("--") => index += 1,
+            other => bail!("unknown update option: {other}"),
+        }
+    }
+    match draft_core::update::check(&url, VERSION)? {
+        Some(info) => {
+            println!(
+                "Update available: Draft {} ({} bytes)",
+                info.version, info.size_bytes
+            );
+            println!("{}", info.url);
+            if let Some(notes) = &info.notes_url {
+                println!("{notes}");
+            }
+        }
+        None => println!("Draft {VERSION} is the latest version."),
+    }
+    Ok(())
 }
 
 fn split_vocabulary(value: &str) -> Vec<String> {

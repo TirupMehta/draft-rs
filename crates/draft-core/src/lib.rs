@@ -11,3 +11,4 @@ pub mod paths;
 pub mod rhythm;
 pub mod settings;
 pub mod text;
+pub mod update;

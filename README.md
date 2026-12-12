@@ -127,7 +127,12 @@ takes a few seconds per clip. The method and raw reports are in
   `%LOCALAPPDATA%\Draft4`.
 - The only network request is the speech model. The standard installer
   downloads it once; the offline installers include one.
-- There is no telemetry and no update check. Updates are manual.
+- There is no telemetry and no crash reporting. For updates, Draft fetches
+  `draft.tirup.in/version.json` once a day (or on demand in Settings, under
+  Advanced). The check sends nothing — no account, no identifiers — and
+  automatic checks can be turned off. When a newer version exists, one click
+  downloads it, verifies its checksum, installs it, and restarts Draft;
+  nothing installs without that click.
 
 ## Troubleshooting
 
@@ -194,9 +199,9 @@ file name. [AGENTS.md](AGENTS.md) maps the code.
 
 ## Status
 
-Draft is an early release. The installer is not code-signed, there is no in-app
-updater, and accuracy against the previous app on real speech is still being
-measured, so Draft makes no accuracy claim yet. A macOS preview for Apple
+Draft is an early release. The installer is not code-signed, and accuracy
+against the previous app on real speech is still being measured, so Draft
+makes no accuracy claim yet. A macOS preview for Apple
 Silicon is on the
 [macOS prerelease](https://github.com/TirupMehta/draft-rs/releases/tag/v0.2.0-macos.1);
 it is not notarized and has not been run on a physical Mac. Linux is not

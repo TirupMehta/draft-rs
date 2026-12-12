@@ -42,8 +42,14 @@ at `C:\all\Draft`.
    exception.
 5. **Power and speed are product features.** Idle must cost nothing. See
    §8 before adding any animation, timer, or repaint.
-6. **No new dependencies without a reason in the commit message.** No network
-   calls at runtime, no telemetry, no crash reporting, no update pings.
+6. **No new dependencies without a reason in the commit message.** No
+   telemetry, no crash reporting. The one permitted scheduled network call
+   is the update check (`draft-core/src/update.rs`): a once-a-day GET of
+   `draft.tirup.in/version.json` (or a manual check from Settings →
+   Advanced) that sends no payload and no identifiers. It is on by default
+   because Tirup asked for automatic checks; the toggle in Advanced turns it
+   off. Nothing else phones home, ever, and an update is never installed
+   without the person pressing Install.
 7. **No release test hooks.** Test affordances belong in `tools/` or behind
    `debug_assertions`, not in the shipped path.
 
@@ -271,6 +277,9 @@ when there is no sound.
 | `learn_rhythm` | bool | true | let each clip update the stored pause profile |
 | `corrections` | list | [] | taught `heard`/`written` pairs, applied after formatting; managed by `draftctl corrections` |
 | `developer_terms` | bool | false | built in developer vocabulary plus preset corrections (GitHub, TypeScript, ...); user corrections win ties |
+| `auto_update_check` | bool | true | fetch `version.json` once a day for a newer release; manual check in Advanced always available |
+| `update_last_checked_ms` | i64 | 0 | epoch ms of the last completed check; drives the daily automatic check |
+| `update_skipped_version` | string/null | null | a version the user skipped; automatic checks stay quiet about it |
 
 Missing fields fall back to the defaults, so adding a field is a compatible
 change. Unknown fields are ignored.
@@ -411,7 +420,13 @@ from those artifacts so it is attributed to their account.
 
 App flags: `--model PATH`, `--backend auto|vulkan|metal|cuda|cpu`, `--hotkey
 NAME`, `--microphone NAME|default`, `--no-paste`, `--background`, `--settings
-PATH`.
+PATH`. `--update-helper PATH` is internal: the detached second copy the
+updater spawns to run a downloaded installer and relaunch Draft; never given
+by a person.
+
+`DRAFT_UPDATE_URL` overrides the version-file endpoint (local test servers);
+production is `https://draft.tirup.in/version.json`. Only loopback URLs may
+be plain HTTP.
 
 `--background` starts the window hidden in the tray; the sign-in Run entry uses
 it. `DRAFT_THREADS=<n>` pins the CPU worker threads; unset means three quarters
@@ -554,6 +569,20 @@ Versioning: 4.0.0 continues the product lineage (the v3.5 shipping app →
 this v4 rewrite; the 0.2–0.5.1 releases were v4 pre-releases). SemVer on
 the 4.x line from here: 4.1.0 features, 4.0.1 patches, 5.0.0 next
 generation. Do not renumber backwards again.
+
+* **4.1.0 in-app updates.** Settings → Advanced has an Updates block (status,
+  Check now, Download, Skip this version, Install and restart) and an
+  automatic-check toggle. `draft-core/src/update.rs` fetches and validates
+  `version.json`, compares versions numerically, and downloads the installer
+  streamed to `%LOCALAPPDATA%\Draft4\updates` with size+SHA-256 verification
+  before an atomic rename. Installing spawns a detached copy of `draft.exe`
+  with `--update-helper` (`apps/desktop/src/updater.rs::run_helper`): wait
+  for the exe lock, run the installer `/VERYSILENT`, relaunch `--background`,
+  log to `updates/helper.log`. The app then quits. `draftctl update check
+  [--url]` runs the same check from a terminal. `DRAFT_UPDATE_URL` overrides
+  the endpoint; non-loopback plain HTTP is refused. draft-web generates
+  `version.json` from `site.ts` at build time (`scripts/gen-version.mjs`,
+  wired into `prebuild`): keep the two shapes in step manually.
 
 The developer edition: Developer terms + taught corrections/snippets
 (`draftctl corrections|vocabulary`), the animated HUD pill, phase entrances,
