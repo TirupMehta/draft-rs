@@ -29,6 +29,15 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - name: Check the fallback version file matches the crate version
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          $v = [regex]::Match($cargo, '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
+          $j = Get-Content version.json -Raw | ConvertFrom-Json
+          if ($j.version -ne $v) {
+            throw "version.json ($($j.version)) != Cargo.toml ($v); regenerate it from draft-web (npm run gen:version) and commit both"
+          }
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
