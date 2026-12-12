@@ -19,10 +19,13 @@ draft-core.workspace = true
 draft-engine.workspace = true
 draft-hotkey.workspace = true
 draft-paste.workspace = true
-gpui = { version = "0.2.2", default-features = false, features = [
+gpui = { version = "0.3.0", default-features = false, features = [
   "font-kit",
   "windows-manifest",
 ] }
+# GPUI 0.3 split the platform backends into gpui_platform; Application::new()
+# is gone and the app is built with gpui_platform::application() instead.
+gpui_platform = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 raw-window-handle = "0.6"
 tray-icon = "0.24"
 tracing = "0.1"

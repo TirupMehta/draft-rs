@@ -33,7 +33,7 @@ code.
 | `draft-audio` | `cpal` has a CoreAudio host. Device enumeration, 16 kHz resample, and the live level are already written against `cpal`, not WASAPI. |
 | `draft-hotkey` | Written. `macos.rs` holds an active `CGEventTap` at the HID point, a keycode table, `FlagsChanged` handling for the bare modifiers, Escape cancellation, and tap re-enable. Compiled for Apple Silicon; never run. |
 | `draft-paste` | Written. `macos.rs` posts `Cmd+V` from a private event source and waits for modifiers with `CGEventSourceKeyState`. Compiled for Apple Silicon; never run. |
-| `apps/desktop` | GPUI 0.2.2 is a macOS-first framework; `tray-icon` supports the menu bar. `window_control.rs` now has an AppKit module: hide/show, HUD level, click-through, all Spaces, and reduce-motion. `startup.rs` writes a LaunchAgent. Neither has run. |
+| `apps/desktop` | GPUI 0.3.0 is a macOS-first framework; `tray-icon` supports the menu bar. `window_control.rs` now has an AppKit module: hide/show, HUD level, click-through, all Spaces, and reduce-motion. `startup.rs` writes a LaunchAgent. Neither has run. |
 
 The refactor that made `HotkeyConfig` platform-neutral is the only code change
 made for macOS so far. It is on `main` and Windows still passes its tests.

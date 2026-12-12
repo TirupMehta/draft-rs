@@ -16,7 +16,7 @@ use draft_engine::{ComputeBackend, EngineTimings};
 use draft_hotkey::{HotkeyConfig, HotkeyEvent, HotkeyListener};
 use gpui::{
     Animation, AnimationExt, AnyElement, AnyWindowHandle, Context, Div, Entity, IntoElement,
-    KeyDownEvent, Render, Rgba, ScrollHandle, ScrollWheelEvent, Stateful, WeakEntity, Window,
+    KeyDownEvent, Render, Rgba, ScrollEvent, ScrollHandle, Stateful, WeakEntity, Window,
     WindowAppearance, WindowControlArea, div, point, prelude::*, px,
 };
 use tray_icon::menu::MenuEvent;
@@ -105,14 +105,14 @@ const KEY_SCROLL_PAGE: f32 = 320.0;
 /// second application and no animation state to fight the next event.
 /// Offset convention per GPUI prepaint: `y` lives in `[-max, 0]`, negative
 /// as you scroll down; every write here clamps back into that range.
-fn wheel_scroll(handle: &ScrollHandle, event: &ScrollWheelEvent, window: &Window) {
+fn wheel_scroll(handle: &ScrollHandle, event: &ScrollEvent, window: &Window) {
     let delta = event.delta.pixel_delta(window.line_height());
     let mut effective_y = delta.y;
     if effective_y == px(0.0) && delta.x != px(0.0) {
         effective_y = delta.x;
     }
     let offset = handle.offset();
-    let max = f32::from(handle.max_offset().height);
+    let max = f32::from(handle.max_offset().y);
     let mut next = f32::from(offset.y) - f32::from(effective_y) * (1.0 - SCROLL_FACTOR);
     if max > 0.0 {
         next = next.clamp(-max, 0.0);
@@ -125,7 +125,7 @@ fn wheel_scroll(handle: &ScrollHandle, event: &ScrollWheelEvent, window: &Window
 /// it from doing anything else.
 fn key_scroll(handle: &ScrollHandle, event: &KeyDownEvent) -> bool {
     let offset = handle.offset();
-    let max = f32::from(handle.max_offset().height);
+    let max = f32::from(handle.max_offset().y);
     let current = f32::from(offset.y);
     let next = match event.keystroke.key.as_str() {
         "down" => current - KEY_SCROLL_STEP,
@@ -3234,7 +3234,7 @@ impl DraftApp {
                     .track_scroll(&self.history_scroll)
                     .overflow_y_scroll()
                     .focusable()
-                    .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                    .on_scroll(cx.listener(|this, event, window, cx| {
                         wheel_scroll(&this.history_scroll, event, window);
                         cx.stop_propagation();
                     }))
@@ -3316,7 +3316,7 @@ impl DraftApp {
                             .track_scroll(&self.settings_scroll)
                             .overflow_y_scroll()
                             .focusable()
-                            .on_scroll_wheel(cx.listener(|this, event, window, cx| {
+                            .on_scroll(cx.listener(|this, event, window, cx| {
                                 wheel_scroll(&this.settings_scroll, event, window);
                                 cx.stop_propagation();
                             }))
