@@ -65,7 +65,7 @@ crates/draft-hotkey   hold-to-talk key: platform-neutral config, Windows hook,
                       macOS event tap
 crates/draft-paste    clipboard insert (arboard), copy_text, Cmd+V or Ctrl+V
 crates/draft-cli      the `draftctl` binary
-apps/desktop          the GPUI 0.2.2 shell (the product UI)
+apps/desktop          the GPUI 0.3.0 shell (the product UI)
 assets                app icon (draft.ico, draft-256.png) and bundled fonts
 bench                 fixtures, baseline data, latency measurements
 docs                  SPEC, ROADMAP, PERFORMANCE, MACOS

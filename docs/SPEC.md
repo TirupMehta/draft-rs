@@ -204,7 +204,7 @@ apps/mobile/...                     SwiftUI/Compose shells over the C ABI (M7)
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Desktop UI | GPUI 0.2.2 (pinned) | Native, GPU-rendered, one shell for Windows, macOS, and Linux |
+| Desktop UI | GPUI 0.3.0 (pinned) | Native, GPU-rendered, one shell for Windows, macOS, and Linux |
 | Mobile UI | SwiftUI + Jetpack Compose | Native keyboards and platform background rules; shares the Rust core |
 | Audio | `cpal` | WASAPI, CoreAudio, ALSA/PipeWire capture and device enumeration |
 | Resampling | `rubato` | High-quality 16 kHz conversion |
