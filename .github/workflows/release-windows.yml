@@ -116,7 +116,7 @@ jobs:
 
       # A native build here silently targets this runner's CPU, which has
       # AVX-512 that most Windows machines lack. Fail before packaging.
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
