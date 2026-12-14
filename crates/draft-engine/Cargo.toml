@@ -20,7 +20,7 @@ cuda = ["transcribe-cpp/cuda"]
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-transcribe-cpp = { version = "0.4.0", default-features = false }
+transcribe-cpp = { version = "0.6.0", default-features = false }
 
 # transcribe.cpp builds exactly the backends its features name. Vulkan on macOS
 # makes CMake fail looking for a Vulkan SDK that Apple machines do not have, and
