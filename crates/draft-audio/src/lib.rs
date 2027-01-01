@@ -60,7 +60,7 @@ impl Recorder {
         let device = match device_name {
             Some(name) => {
                 let selected = host.input_devices().ok().and_then(|mut devices| {
-                    devices.find(|device| device.name().ok().as_deref() == Some(name))
+                    devices.find(|device| device_display_name(device).as_deref() == Some(name))
                 });
                 match selected {
                     Some(device) => device,
@@ -79,13 +79,13 @@ impl Recorder {
                 .default_input_device()
                 .context("no default input device")?,
         };
-        let name = device.name().unwrap_or_else(|_| "default".to_owned());
+        let name = device_display_name(&device).unwrap_or_else(|| "default".to_owned());
         let supported = device
             .default_input_config()
             .with_context(|| format!("read input config for {name}"))?;
         let sample_format = supported.sample_format();
         let config: StreamConfig = supported.into();
-        let sample_rate = config.sample_rate.0;
+        let sample_rate = config.sample_rate;
         let channels = usize::from(config.channels);
         let samples = Arc::new(Mutex::new(Vec::new()));
         let level = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
@@ -176,7 +176,7 @@ pub fn input_devices() -> Result<Vec<String>> {
     let devices = host.input_devices().context("enumerate input devices")?;
     let mut names = Vec::new();
     for device in devices {
-        if let Ok(name) = device.name() {
+        if let Some(name) = device_display_name(&device) {
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -189,7 +189,17 @@ pub fn input_devices() -> Result<Vec<String>> {
 pub fn default_input_device_name() -> Option<String> {
     cpal::default_host()
         .default_input_device()
-        .and_then(|device| device.name().ok())
+        .and_then(|device| device_display_name(&device))
+}
+
+/// Human-readable device name, as stored in settings. cpal 0.17 replaced
+/// `Device::name()` with `description()`; the name inside the description is
+/// the same string `name()` returned, so saved microphone choices still match.
+fn device_display_name(device: &cpal::Device) -> Option<String> {
+    device
+        .description()
+        .ok()
+        .map(|description| description.name().to_owned())
 }
 
 fn build_stream<T>(
@@ -207,7 +217,7 @@ where
     let level = Arc::clone(level);
     let stream = device
         .build_input_stream(
-            config,
+            *config,
             move |data: &[T], _| {
                 let mut buffer = samples.lock().expect("audio buffer poisoned");
                 buffer.reserve(data.len());
