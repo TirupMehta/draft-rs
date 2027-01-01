@@ -20,18 +20,18 @@ cuda = ["transcribe-cpp/cuda"]
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-transcribe-cpp = { version = "0.4.0", default-features = false }
+transcribe-cpp = { version = "0.6.0", default-features = false }
 
 # transcribe.cpp builds exactly the backends its features name. Vulkan on macOS
 # makes CMake fail looking for a Vulkan SDK that Apple machines do not have, and
 # Metal on Windows would link frameworks that are not there, so each platform
 # names its own. Linux keeps the CPU backend until that shell exists.
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "vulkan",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "metal",
 ] }
