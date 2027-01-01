@@ -27,11 +27,11 @@ transcribe-cpp = { version = "0.6.0", default-features = false }
 # Metal on Windows would link frameworks that are not there, so each platform
 # names its own. Linux keeps the CPU backend until that shell exists.
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "vulkan",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "metal",
 ] }
