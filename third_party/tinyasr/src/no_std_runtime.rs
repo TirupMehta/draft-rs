@@ -26,7 +26,10 @@ unsafe impl GlobalAlloc for HostAlloc {
         if layout.align() <= MALLOC_ALIGN {
             return unsafe { malloc(layout.size()) };
         }
-        let Some(padded) = layout.size().checked_add(layout.align() + core::mem::size_of::<usize>()) else {
+        let Some(padded) = layout
+            .size()
+            .checked_add(layout.align() + core::mem::size_of::<usize>())
+        else {
             return core::ptr::null_mut();
         };
         let raw = unsafe { malloc(padded) };

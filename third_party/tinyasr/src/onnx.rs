@@ -36,7 +36,9 @@ pub struct Graph {
 
 impl Graph {
     pub fn parse(b: &[u8]) -> Result<Graph, &'static str> {
-        let mut g = Graph { tensors: BTreeMap::new() };
+        let mut g = Graph {
+            tensors: BTreeMap::new(),
+        };
         let mut found = false;
         for f in Fields(b) {
             let (num, v) = f?;
@@ -52,7 +54,9 @@ impl Graph {
     }
 
     pub fn tensor(&self, name: &str) -> Result<&Tensor, &'static str> {
-        self.tensors.get(name).ok_or("ONNX model: a weight is missing")
+        self.tensors
+            .get(name)
+            .ok_or("ONNX model: a weight is missing")
     }
 
     /// `depth`: how deep in subgraphs (bounded, so a crafted file cannot exhaust the stack).
@@ -106,7 +110,8 @@ impl Graph {
 /// TensorProto: dims 1, data_type 2, float_data 4, int32_data 5, int64_data 7, name 8, raw_data 9.
 fn tensor(b: &[u8]) -> Result<(String, Tensor), &'static str> {
     let (mut dims, mut ty, mut name) = (Vec::new(), 0, String::new());
-    let (mut raw, mut floats, mut i32s, mut i64s): (&[u8], Vec<f32>, Vec<i64>, Vec<i64>) = (&[], Vec::new(), Vec::new(), Vec::new());
+    let (mut raw, mut floats, mut i32s, mut i64s): (&[u8], Vec<f32>, Vec<i64>, Vec<i64>) =
+        (&[], Vec::new(), Vec::new(), Vec::new());
     for f in Fields(b) {
         let (num, v) = f?;
         match num {
@@ -126,20 +131,33 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), &'static str> {
             _ => {}
         }
     }
-    let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or("ONNX model: tensor too large")?;
+    let n = dims
+        .iter()
+        .try_fold(1usize, |a, &d| a.checked_mul(d))
+        .ok_or("ONNX model: tensor too large")?;
     let le4 = |c: &[u8]| [c[0], c[1], c[2], c[3]];
     let data = match ty {
-        1 if !raw.is_empty() => Data::F32(raw.chunks_exact(4).map(|c| f32::from_le_bytes(le4(c))).collect()),
+        1 if !raw.is_empty() => Data::F32(
+            raw.chunks_exact(4)
+                .map(|c| f32::from_le_bytes(le4(c)))
+                .collect(),
+        ),
         1 => Data::F32(floats),
         2 if !raw.is_empty() => Data::U8(raw.to_vec()),
         2 => Data::U8(i32s.iter().map(|&x| x as u8).collect()),
         3 if !raw.is_empty() => Data::I8(raw.iter().map(|&x| x as i8).collect()),
         3 => Data::I8(i32s.iter().map(|&x| x as i8).collect()),
-        6 if !raw.is_empty() => Data::I32(raw.chunks_exact(4).map(|c| i32::from_le_bytes(le4(c))).collect()),
+        6 if !raw.is_empty() => Data::I32(
+            raw.chunks_exact(4)
+                .map(|c| i32::from_le_bytes(le4(c)))
+                .collect(),
+        ),
         6 => Data::I32(i32s.iter().map(|&x| x as i32).collect()),
-        7 if !raw.is_empty() => {
-            Data::I64(raw.chunks_exact(8).map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]])).collect())
-        }
+        7 if !raw.is_empty() => Data::I64(
+            raw.chunks_exact(8)
+                .map(|c| i64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]))
+                .collect(),
+        ),
         7 => Data::I64(i64s),
         // other types (bool, strings) are never weights here
         _ => Data::U8(Vec::new()),
@@ -204,7 +222,10 @@ impl<'a> Value<'a> {
     fn floats(&self, out: &mut Vec<f32>) -> Result<(), &'static str> {
         match self {
             Value::Fixed32(v) => out.push(f32::from_bits(*v)),
-            Value::Bytes(b) => out.extend(b.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))),
+            Value::Bytes(b) => out.extend(
+                b.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])),
+            ),
             _ => return Err("ONNX model: unexpected field type"),
         }
         Ok(())
@@ -241,12 +262,19 @@ impl<'a> Iterator for Fields<'a> {
             let v = match key & 7 {
                 0 => Value::Varint(varint(b, &mut p)?),
                 1 => {
-                    p = p.checked_add(8).filter(|&e| e <= b.len()).ok_or("ONNX model: truncated")?;
+                    p = p
+                        .checked_add(8)
+                        .filter(|&e| e <= b.len())
+                        .ok_or("ONNX model: truncated")?;
                     Value::Fixed64
                 }
                 2 => {
-                    let n = usize::try_from(varint(b, &mut p)?).map_err(|_| "ONNX model: truncated")?;
-                    let end = p.checked_add(n).filter(|&e| e <= b.len()).ok_or("ONNX model: truncated")?;
+                    let n =
+                        usize::try_from(varint(b, &mut p)?).map_err(|_| "ONNX model: truncated")?;
+                    let end = p
+                        .checked_add(n)
+                        .filter(|&e| e <= b.len())
+                        .ok_or("ONNX model: truncated")?;
                     let s = &b[p..end];
                     p = end;
                     Value::Bytes(s)

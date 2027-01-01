@@ -42,7 +42,11 @@ pub struct VadState {
 
 impl VadState {
     pub fn new() -> VadState {
-        VadState { h: vec![0.0; H], c: vec![0.0; H], ctx: vec![0.0; CTX] }
+        VadState {
+            h: vec![0.0; H],
+            c: vec![0.0; H],
+            ctx: vec![0.0; CTX],
+        }
     }
 }
 
@@ -65,20 +69,44 @@ impl Vad {
         let w = |name: &str| -> Result<Vec<f32>, &'static str> {
             let mut key = alloc::string::String::from(pfx);
             key.push_str(name);
-            Ok(g.tensor(&key).map_err(|_| "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)")?.f32s())
+            Ok(g.tensor(&key)
+                .map_err(|_| "silero_vad.onnx: weights not found (Silero VAD v5 or v6 expected)")?
+                .f32s())
         };
         // a weight of exactly n values
         let wn = |name: &str, n: usize| -> Result<Vec<f32>, &'static str> {
             let v = w(name)?;
-            if v.len() == n { Ok(v) } else { Err("silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 or v6 expected)") }
+            if v.len() == n {
+                Ok(v)
+            } else {
+                Err(
+                    "silero_vad.onnx: a weight has an unexpected size (Silero VAD v5 or v6 expected)",
+                )
+            }
         };
         let basis = wn("stft.forward_basis_buffer", 258 * 256)?;
         let mut convs = Vec::new();
-        for (i, (cin, cout, stride)) in [(129, 128, 1), (128, 64, 2), (64, 64, 2), (64, 128, 1)].into_iter().enumerate() {
-            let wt = wn(&crate::compat::cat_idx("encoder.", i, ".reparam_conv.weight"), cout * cin * 3)?;
-            convs.push(Conv { w: Packed::from_rows(&wt, cout, cin * 3), b: wn(&crate::compat::cat_idx("encoder.", i, ".reparam_conv.bias"), cout)?, stride });
+        for (i, (cin, cout, stride)) in [(129, 128, 1), (128, 64, 2), (64, 64, 2), (64, 128, 1)]
+            .into_iter()
+            .enumerate()
+        {
+            let wt = wn(
+                &crate::compat::cat_idx("encoder.", i, ".reparam_conv.weight"),
+                cout * cin * 3,
+            )?;
+            convs.push(Conv {
+                w: Packed::from_rows(&wt, cout, cin * 3),
+                b: wn(
+                    &crate::compat::cat_idx("encoder.", i, ".reparam_conv.bias"),
+                    cout,
+                )?,
+                stride,
+            });
         }
-        let (bi, bh) = (wn("decoder.rnn.bias_ih", 4 * H)?, wn("decoder.rnn.bias_hh", 4 * H)?);
+        let (bi, bh) = (
+            wn("decoder.rnn.bias_ih", 4 * H)?,
+            wn("decoder.rnn.bias_hh", 4 * H)?,
+        );
         Ok(Vad {
             basis: Packed::from_rows(&basis, 258, 256),
             convs,
@@ -109,7 +137,10 @@ impl Vad {
             f.copy_from_slice(&a[i * 128..i * 128 + 256]);
         }
         let spec = gemm(&frames, t, &self.basis, None);
-        let mut h: Vec<f32> = spec.chunks_exact(258).flat_map(|r| (0..129).map(move |k| (r[k] * r[k] + r[129 + k] * r[129 + k]).sqrt())).collect();
+        let mut h: Vec<f32> = spec
+            .chunks_exact(258)
+            .flat_map(|r| (0..129).map(move |k| (r[k] * r[k] + r[129 + k] * r[129 + k]).sqrt()))
+            .collect();
         let (mut frames, mut ch) = (t, 129);
         for c in &self.convs {
             let out_t = (frames - 1) / c.stride + 1;
@@ -127,7 +158,12 @@ impl Vad {
             st.c[j] = f * st.c[j] + i * c;
             st.h[j] = o * tanh(st.c[j]);
         }
-        let z: f32 = st.h.iter().zip(&self.out_w).map(|(h, w)| h.max(0.0) * w).sum::<f32>() + self.out_b;
+        let z: f32 =
+            st.h.iter()
+                .zip(&self.out_w)
+                .map(|(h, w)| h.max(0.0) * w)
+                .sum::<f32>()
+                + self.out_b;
         sigmoid(z)
     }
 }

@@ -42,7 +42,11 @@ pub unsafe extern "C" fn tinylid_load(data: *const u8, len: usize) -> *mut Handl
     let bytes = unsafe { core::slice::from_raw_parts(data, len) };
     match Model::from_bytes(bytes) {
         Ok(model) => {
-            let names = model.languages().iter().map(|l| l.bytes().chain([0]).collect()).collect();
+            let names = model
+                .languages()
+                .iter()
+                .map(|l| l.bytes().chain([0]).collect())
+                .collect();
             Box::into_raw(Box::new(Handle { model, names }))
         }
         Err(_) => core::ptr::null_mut(),
@@ -63,14 +67,18 @@ pub unsafe extern "C" fn tinylid_num_languages(h: *const Handle) -> u32 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinylid_language(h: *const Handle, i: u32) -> *const u8 {
-    unsafe { h.as_ref() }.and_then(|h| h.names.get(i as usize)).map_or(core::ptr::null(), |n| n.as_ptr())
+    unsafe { h.as_ref() }
+        .and_then(|h| h.names.get(i as usize))
+        .map_or(core::ptr::null(), |n| n.as_ptr())
 }
 
 /// Lets `tinylid_predict_parallel` use up to `threads` threads (see `Model::set_threads`). Call it before the model is
 /// used from more than one thread. No effect without `std`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinylid_set_threads(h: *mut Handle, threads: u32) {
-    let Some(h) = (unsafe { h.as_mut() }) else { return };
+    let Some(h) = (unsafe { h.as_mut() }) else {
+        return;
+    };
     #[cfg(feature = "std")]
     h.model.set_threads(threads as usize);
     #[cfg(not(feature = "std"))]
@@ -81,8 +89,15 @@ pub unsafe extern "C" fn tinylid_set_threads(h: *mut Handle, threads: u32) {
 /// `tinyasr_set_parallel_for` (the same function types: one pool can serve both); NULL: one thread. Call it before
 /// the model is used from more than one thread.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tinylid_set_parallel_for(h: *mut Handle, f: Option<crate::ffi::ParallelFor>, user: *mut core::ffi::c_void, threads: u32) {
-    let Some(h) = (unsafe { h.as_mut() }) else { return };
+pub unsafe extern "C" fn tinylid_set_parallel_for(
+    h: *mut Handle,
+    f: Option<crate::ffi::ParallelFor>,
+    user: *mut core::ffi::c_void,
+    threads: u32,
+) {
+    let Some(h) = (unsafe { h.as_mut() }) else {
+        return;
+    };
     #[cfg(feature = "std")]
     {
         let Some(f) = f else {
@@ -90,16 +105,17 @@ pub unsafe extern "C" fn tinylid_set_parallel_for(h: *mut Handle, f: Option<crat
             return;
         };
         let user = User(user);
-        h.model.set_parallel_for(threads as usize, move |n, task: &(dyn Fn(usize) + Sync)| {
-            unsafe extern "C" fn tramp(ctx: *mut core::ffi::c_void, i: usize) {
-                // SAFETY: ctx is the `&task` below, alive until the host's parallel-for returns.
-                let task = unsafe { &*(ctx as *const &(dyn Fn(usize) + Sync)) };
-                task(i);
-            }
-            let ctx = &task as *const &(dyn Fn(usize) + Sync) as *mut core::ffi::c_void;
-            // SAFETY: the host's function, with its pointer; it returns only when every task has run.
-            unsafe { f(user.get(), n, tramp, ctx) };
-        });
+        h.model
+            .set_parallel_for(threads as usize, move |n, task: &(dyn Fn(usize) + Sync)| {
+                unsafe extern "C" fn tramp(ctx: *mut core::ffi::c_void, i: usize) {
+                    // SAFETY: ctx is the `&task` below, alive until the host's parallel-for returns.
+                    let task = unsafe { &*(ctx as *const &(dyn Fn(usize) + Sync)) };
+                    task(i);
+                }
+                let ctx = &task as *const &(dyn Fn(usize) + Sync) as *mut core::ffi::c_void;
+                // SAFETY: the host's function, with its pointer; it returns only when every task has run.
+                unsafe { f(user.get(), n, tramp, ctx) };
+            });
     }
     #[cfg(not(feature = "std"))]
     let _ = (h, f, user, threads);
@@ -126,11 +142,16 @@ impl User {
 /// more than one thread. 0, or -1 when the data isn't a Silero VAD v5 / v6 (or a NULL pointer).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tinylid_set_vad(h: *mut Handle, data: *const u8, len: usize) -> i32 {
-    let Some(h) = (unsafe { h.as_mut() }) else { return -1 };
+    let Some(h) = (unsafe { h.as_mut() }) else {
+        return -1;
+    };
     if data.is_null() {
         return -1;
     }
-    match h.model.set_vad(unsafe { core::slice::from_raw_parts(data, len) }) {
+    match h
+        .model
+        .set_vad(unsafe { core::slice::from_raw_parts(data, len) })
+    {
         Ok(()) => 0,
         Err(_) => -1,
     }
@@ -139,13 +160,22 @@ pub unsafe extern "C" fn tinylid_set_vad(h: *mut Handle, data: *const u8, len: u
 /// Only the speech in mono 16 kHz audio (see `Model::speech`), end to end in `out` (`n` floats at most): how many
 /// samples, or -1 without `tinylid_set_vad` (or with a NULL pointer).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tinylid_speech(h: *const Handle, audio: *const f32, n: usize, out: *mut f32) -> i64 {
-    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
+pub unsafe extern "C" fn tinylid_speech(
+    h: *const Handle,
+    audio: *const f32,
+    n: usize,
+    out: *mut f32,
+) -> i64 {
+    let Some(h) = (unsafe { h.as_ref() }) else {
+        return -1;
+    };
     if audio.is_null() || out.is_null() {
         return -1;
     }
     let audio = unsafe { core::slice::from_raw_parts(audio, n) };
-    let Some(ranges) = h.model.speech_ranges(audio) else { return -1 };
+    let Some(ranges) = h.model.speech_ranges(audio) else {
+        return -1;
+    };
     let out = unsafe { core::slice::from_raw_parts_mut(out, n) };
     let mut at = 0;
     for (s, e) in ranges {
@@ -180,9 +210,22 @@ pub unsafe extern "C" fn tinylid_predict_parallel(
     unsafe { predict(h, audio, n, sample_rate, exact, probs_out, true) }
 }
 
-unsafe fn predict(h: *const Handle, audio: *const f32, n: usize, sample_rate: u32, exact: i32, probs_out: *mut f32, parallel: bool) -> i32 {
-    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
-    if audio.is_null() || probs_out.is_null() || !(sample_rate == crate::lid::SAMPLE_RATE || crate::lid::RATES.contains(&sample_rate)) {
+unsafe fn predict(
+    h: *const Handle,
+    audio: *const f32,
+    n: usize,
+    sample_rate: u32,
+    exact: i32,
+    probs_out: *mut f32,
+    parallel: bool,
+) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else {
+        return -1;
+    };
+    if audio.is_null()
+        || probs_out.is_null()
+        || !(sample_rate == crate::lid::SAMPLE_RATE || crate::lid::RATES.contains(&sample_rate))
+    {
         return -1;
     }
     let audio = unsafe { core::slice::from_raw_parts(audio, n) };
@@ -200,15 +243,32 @@ unsafe fn predict(h: *const Handle, audio: *const f32, n: usize, sample_rate: u3
 /// `Model::restrict`: a language outside the list gives its probability to its most likely listed close language
 /// (else to `other`). `out` holds num_languages values; `out` may equal `probs`. NULL or empty `langs`: a copy.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tinylid_restrict(h: *const Handle, probs: *const f32, langs: *const core::ffi::c_char, out: *mut f32) -> i32 {
-    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
+pub unsafe extern "C" fn tinylid_restrict(
+    h: *const Handle,
+    probs: *const f32,
+    langs: *const core::ffi::c_char,
+    out: *mut f32,
+) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else {
+        return -1;
+    };
     if probs.is_null() || out.is_null() {
         return -1;
     }
     let n = h.names.len();
     let p = unsafe { core::slice::from_raw_parts(probs, n) }.to_vec();
-    let list = if langs.is_null() { "" } else { unsafe { core::ffi::CStr::from_ptr(langs) }.to_str().unwrap_or("") };
-    let allowed: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
+    let list = if langs.is_null() {
+        ""
+    } else {
+        unsafe { core::ffi::CStr::from_ptr(langs) }
+            .to_str()
+            .unwrap_or("")
+    };
+    let allowed: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect();
     let r = h.model.restrict(&p, &allowed);
     unsafe { core::slice::from_raw_parts_mut(out, n) }.copy_from_slice(&r[..n]);
     0
@@ -233,15 +293,27 @@ pub unsafe extern "C" fn tinylid_detect(
         return -1;
     }
     unsafe { *lang_out = 0 };
-    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
+    let Some(h) = (unsafe { h.as_ref() }) else {
+        return -1;
+    };
     if audio.is_null() {
         return -1;
     }
     let audio = unsafe { core::slice::from_raw_parts(audio, n) };
-    let list = if candidates.is_null() { Ok("") } else { unsafe { core::ffi::CStr::from_ptr(candidates) }.to_str() };
+    let list = if candidates.is_null() {
+        Ok("")
+    } else {
+        unsafe { core::ffi::CStr::from_ptr(candidates) }.to_str()
+    };
     let Ok(list) = list else { return -1 };
-    let list: Vec<&str> = list.split(',').map(str::trim).filter(|c| !c.is_empty()).collect();
-    let Some((lang, p)) = h.model.detect(audio, &list) else { return 0 };
+    let list: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect();
+    let Some((lang, p)) = h.model.detect(audio, &list) else {
+        return 0;
+    };
     if lang.len() >= lang_len {
         return -1;
     }
@@ -257,13 +329,28 @@ pub unsafe extern "C" fn tinylid_detect(
 
 /// Whisper log-mel (n_mels x 3000, channel-major) of the first 30 s, for running Ear-style models.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tinylid_log_mel(h: *const Handle, audio: *const f32, n: usize, sample_rate: u32, out: *mut f32) -> i32 {
-    let Some(h) = (unsafe { h.as_ref() }) else { return -1 };
-    if audio.is_null() || out.is_null() || !(sample_rate == crate::lid::SAMPLE_RATE || crate::lid::RATES.contains(&sample_rate)) {
+pub unsafe extern "C" fn tinylid_log_mel(
+    h: *const Handle,
+    audio: *const f32,
+    n: usize,
+    sample_rate: u32,
+    out: *mut f32,
+) -> i32 {
+    let Some(h) = (unsafe { h.as_ref() }) else {
+        return -1;
+    };
+    if audio.is_null()
+        || out.is_null()
+        || !(sample_rate == crate::lid::SAMPLE_RATE || crate::lid::RATES.contains(&sample_rate))
+    {
         return -1;
     }
     let audio = unsafe { core::slice::from_raw_parts(audio, n) };
-    let audio = crate::lid::resample(crate::lid::first_30s(audio, sample_rate), sample_rate, crate::lid::SAMPLE_RATE);
+    let audio = crate::lid::resample(
+        crate::lid::first_30s(audio, sample_rate),
+        sample_rate,
+        crate::lid::SAMPLE_RATE,
+    );
     let mel = h.model.log_mel_30s(&audio);
     unsafe { core::slice::from_raw_parts_mut(out, mel.len()) }.copy_from_slice(&mel);
     0

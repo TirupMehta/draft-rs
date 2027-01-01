@@ -2,8 +2,10 @@
 # 82df8aaa266baacd80f54f80459028dd24e55b31 (runtime version 10), Apache-2.0.
 # Only the library source is kept: the upstream repository also carries about
 # 1.4 GB of model files, which Draft downloads from Hugging Face instead.
-# Local changes: none. Update by replacing src/ from a newer pinned commit and
-# regenerating crates/draft-core/src/tinyasr_packs.rs from its models.json.
+# Local changes: rustfmt only (so the workspace `cargo fmt --check` CI step
+# passes over the vendored tree). Update by replacing src/ from a newer pinned
+# commit, re-running cargo fmt, and regenerating
+# crates/draft-core/src/tinyasr_packs.rs from its models.json.
 
 [package]
 name = "tinyasr"

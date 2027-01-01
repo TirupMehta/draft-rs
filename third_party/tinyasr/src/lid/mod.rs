@@ -30,7 +30,10 @@ use core::f64::consts::PI;
 
 #[cfg(not(feature = "std"))]
 use crate::compat::{F32Ext, F64Ext};
-use crate::kernels::{Linear, Packed, Quant, Weight, gelu_inplace, gemm, gemm_attn_qk, gemm_attn_wv, layer_norm_inplace, ln, softmax_inplace};
+use crate::kernels::{
+    Linear, Packed, Quant, Weight, gelu_inplace, gemm, gemm_attn_qk, gemm_attn_wv,
+    layer_norm_inplace, ln, softmax_inplace,
+};
 use crate::par;
 use crate::pool::{clear, give};
 
@@ -69,9 +72,9 @@ pub struct Model {
     heads: usize,
     langs: Vec<String>,
     sisters: Vec<Vec<usize>>, // per language: its close languages (see `restrict`)
-    mel_filters: Packed, // n_mels x N_BINS
-    fft: Fft400,         // 400-point Hann-windowed FFT (16 x 25 Cooley-Tukey)
-    pos: Vec<f32>,       // MAX_POS x d sinusoids
+    mel_filters: Packed,      // n_mels x N_BINS
+    fft: Fft400,              // 400-point Hann-windowed FFT (16 x 25 Cooley-Tukey)
+    pos: Vec<f32>,            // MAX_POS x d sinusoids
     conv1: Linear,
     conv2: Linear,
     layers: Vec<Layer>,
@@ -101,7 +104,11 @@ struct Reader<'a> {
 
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8], &'static str> {
-        let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len()).ok_or("model file truncated")?;
+        let end = self
+            .pos
+            .checked_add(n)
+            .filter(|&e| e <= self.buf.len())
+            .ok_or("model file truncated")?;
         let s = &self.buf[self.pos..end];
         self.pos = end;
         Ok(s)
@@ -116,7 +123,11 @@ impl<'a> Reader<'a> {
     }
 
     fn f32s(&mut self, n: usize) -> Result<Vec<f32>, &'static str> {
-        Ok(self.take(n.checked_mul(4).ok_or("model file truncated")?)?.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect())
+        Ok(self
+            .take(n.checked_mul(4).ok_or("model file truncated")?)?
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+            .collect())
     }
 
     /// A tensor as written by export_rust.py: f32, or 4-bit with an fp16 scale per `group` weights.
@@ -139,7 +150,11 @@ impl<'a> Reader<'a> {
                     .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
                     .collect();
                 let packed = self.take(n / 2)?;
-                (0..n).map(|i| (((packed[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * scales[i / group]).collect()
+                (0..n)
+                    .map(|i| {
+                        (((packed[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * scales[i / group]
+                    })
+                    .collect()
             }
             _ => return Err("unknown tensor kind"),
         };
@@ -184,7 +199,12 @@ impl<'a> Reader<'a> {
                     );
                     Ok(Weight::Int(q))
                 } else {
-                    let data: Vec<f32> = (0..n).map(|i| (((packed[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * scales[i / group]).collect();
+                    let data: Vec<f32> = (0..n)
+                        .map(|i| {
+                            (((packed[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0)
+                                * scales[i / group]
+                        })
+                        .collect();
                     Ok(Weight::F32(Packed::from_rows(&data, rows, cols)))
                 }
             }
@@ -202,30 +222,31 @@ impl<'a> Reader<'a> {
     /// baking `q_scale = 1/sqrt(dh)` into `q` and fusing all three into one (3d x d) `Linear`.
     #[cold]
     fn linear_qkv(&mut self, d: usize, q_scale: f32) -> Result<Linear, &'static str> {
-        let read_raw = |r: &mut Self| -> Result<(u8, usize, Vec<f32>, &'a [u8], Vec<f32>), &'static str> {
-            let kind = r.u8()?;
-            if r.u32()? != d || r.u32()? != d {
-                return Err("unexpected tensor shape");
-            }
-            let n = d.checked_mul(d).ok_or("unexpected tensor shape")?;
-            match kind {
-                0 => Ok((0, 0, Vec::new(), &[], r.f32s(n)?)),
-                1 => {
-                    let group = r.u32()?;
-                    if group == 0 || n % group != 0 || n % 2 != 0 {
-                        return Err("bad quantization group");
-                    }
-                    let scales: Vec<f32> = r
-                        .take(n / group * 2)?
-                        .chunks_exact(2)
-                        .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
-                        .collect();
-                    let packed = r.take(n / 2)?;
-                    Ok((1, group, scales, packed, Vec::new()))
+        let read_raw =
+            |r: &mut Self| -> Result<(u8, usize, Vec<f32>, &'a [u8], Vec<f32>), &'static str> {
+                let kind = r.u8()?;
+                if r.u32()? != d || r.u32()? != d {
+                    return Err("unexpected tensor shape");
                 }
-                _ => Err("unknown tensor kind"),
-            }
-        };
+                let n = d.checked_mul(d).ok_or("unexpected tensor shape")?;
+                match kind {
+                    0 => Ok((0, 0, Vec::new(), &[], r.f32s(n)?)),
+                    1 => {
+                        let group = r.u32()?;
+                        if group == 0 || n % group != 0 || n % 2 != 0 {
+                            return Err("bad quantization group");
+                        }
+                        let scales: Vec<f32> = r
+                            .take(n / group * 2)?
+                            .chunks_exact(2)
+                            .map(|c| f16_to_f32(u16::from_le_bytes([c[0], c[1]])))
+                            .collect();
+                        let packed = r.take(n / 2)?;
+                        Ok((1, group, scales, packed, Vec::new()))
+                    }
+                    _ => Err("unknown tensor kind"),
+                }
+            };
         let (k0, g0, mut s0, p0, mut f0) = read_raw(self)?;
         let q_b = self.vec(d)?;
         let (k1, g1, s1, p1, f1) = read_raw(self)?;
@@ -239,48 +260,56 @@ impl<'a> Reader<'a> {
             bias[i] = q_b[i] * q_scale;
         }
         bias[2 * d..].copy_from_slice(&v_b);
-        let w = if k0 == 1 && k1 == 1 && k2 == 1 && g0 == g1 && g0 == g2 && d % g0 == 0 && g0 % 16 == 0 {
-            let gpr = d / g0;
-            let q = Quant::new(
-                3 * d,
-                d,
-                g0,
-                true,
-                |j, kk| {
-                    let (pk, jj) = if j < d {
-                        (p0, j)
-                    } else if j < 2 * d {
-                        (p1, j - d)
+        let w =
+            if k0 == 1 && k1 == 1 && k2 == 1 && g0 == g1 && g0 == g2 && d % g0 == 0 && g0 % 16 == 0
+            {
+                let gpr = d / g0;
+                let q = Quant::new(
+                    3 * d,
+                    d,
+                    g0,
+                    true,
+                    |j, kk| {
+                        let (pk, jj) = if j < d {
+                            (p0, j)
+                        } else if j < 2 * d {
+                            (p1, j - d)
+                        } else {
+                            (p2, j - 2 * d)
+                        };
+                        let i = jj * d + kk;
+                        let b = pk[i / 2];
+                        (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
+                    },
+                    |j, c| {
+                        if j < d {
+                            s0[j * gpr + c]
+                        } else if j < 2 * d {
+                            s1[(j - d) * gpr + c]
+                        } else {
+                            s2[(j - 2 * d) * gpr + c]
+                        }
+                    },
+                );
+                Weight::Int(q)
+            } else {
+                let n = d * d;
+                let mut data = Vec::with_capacity(3 * n);
+                for (kind, g, sc, pk, fl) in [
+                    (k0, g0, &s0, p0, &f0),
+                    (k1, g1, &s1, p1, &f1),
+                    (k2, g2, &s2, p2, &f2),
+                ] {
+                    if kind == 0 {
+                        data.extend_from_slice(fl);
                     } else {
-                        (p2, j - 2 * d)
-                    };
-                    let i = jj * d + kk;
-                    let b = pk[i / 2];
-                    (if i % 2 == 0 { b & 15 } else { b >> 4 }) as i8 - 8
-                },
-                |j, c| {
-                    if j < d {
-                        s0[j * gpr + c]
-                    } else if j < 2 * d {
-                        s1[(j - d) * gpr + c]
-                    } else {
-                        s2[(j - 2 * d) * gpr + c]
+                        data.extend((0..n).map(|i| {
+                            (((pk[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * sc[i / g]
+                        }));
                     }
-                },
-            );
-            Weight::Int(q)
-        } else {
-            let n = d * d;
-            let mut data = Vec::with_capacity(3 * n);
-            for (kind, g, sc, pk, fl) in [(k0, g0, &s0, p0, &f0), (k1, g1, &s1, p1, &f1), (k2, g2, &s2, p2, &f2)] {
-                if kind == 0 {
-                    data.extend_from_slice(fl);
-                } else {
-                    data.extend((0..n).map(|i| (((pk[i / 2] >> (4 * (i % 2))) & 15) as f32 - 8.0) * sc[i / g]));
                 }
-            }
-            Weight::F32(Packed::from_rows(&data, 3 * d, d))
-        };
+                Weight::F32(Packed::from_rows(&data, 3 * d, d))
+            };
         Ok(Linear { w, b: Some(bias) })
     }
 
@@ -326,11 +355,21 @@ impl Model {
         if r.take(4)? != b"TLID" || r.u32()? != 1 {
             return Err("not a tinylid v1 model file");
         }
-        let (n_mels, d, heads, n_layers, n_langs) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-        if heads == 0 || d % heads != 0 || d % 2 != 0 || n_layers > 64 || !(1..=1024).contains(&n_mels) || d > 8192 || n_langs > 4096 {
+        let (n_mels, d, heads, n_layers, n_langs) =
+            (r.u32()?, r.u32()?, r.u32()?, r.u32()?, r.u32()?);
+        if heads == 0
+            || d % heads != 0
+            || d % 2 != 0
+            || n_layers > 64
+            || !(1..=1024).contains(&n_mels)
+            || d > 8192
+            || n_langs > 4096
+        {
             return Err("bad model header");
         }
-        let ffn = (0..n_layers).map(|_| r.u32()).collect::<Result<Vec<_>, _>>()?;
+        let ffn = (0..n_layers)
+            .map(|_| r.u32())
+            .collect::<Result<Vec<_>, _>>()?;
         if ffn.iter().any(|&f| f > 65536) {
             return Err("bad model header");
         }
@@ -343,7 +382,12 @@ impl Model {
             let raw = String::from_utf8(r.take(len)?.to_vec()).map_err(|_| "bad language code")?;
             let (code, rest) = raw.split_once('\0').unwrap_or((&raw, ""));
             langs.push(String::from(renamed(code)));
-            sister_names.push(rest.split(',').filter(|c| !c.is_empty()).map(|c| String::from(renamed(c))).collect::<Vec<_>>());
+            sister_names.push(
+                rest.split(',')
+                    .filter(|c| !c.is_empty())
+                    .map(|c| String::from(renamed(c)))
+                    .collect::<Vec<_>>(),
+            );
         }
         let sisters = resolve_sisters(&langs, &sister_names);
         let mel_filters = Packed::from_rows(&r.f32s(n_mels * N_BINS)?, n_mels, N_BINS); // n_mels <= 1024: no overflow
@@ -467,15 +511,21 @@ impl Model {
     /// number of threads. Call it before the model is shared.
     #[cfg(feature = "std")]
     pub fn set_threads(&mut self, threads: usize) {
-        self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Pool(par::Pool::new(threads))));
+        self.exec =
+            (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Pool(par::Pool::new(threads))));
     }
 
     /// Runs `predict_parallel`'s steps through the host's parallel-for instead: `f(n, task)` must call `task(i)` for
     /// every i in 0..n, possibly at the same time, and return when all have finished. `threads`: how many it runs at
     /// once.
     #[cfg(feature = "std")]
-    pub fn set_parallel_for(&mut self, threads: usize, f: impl Fn(usize, &(dyn Fn(usize) + Sync)) + Send + Sync + 'static) {
-        self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Host(alloc::boxed::Box::new(f), threads)));
+    pub fn set_parallel_for(
+        &mut self,
+        threads: usize,
+        f: impl Fn(usize, &(dyn Fn(usize) + Sync)) + Send + Sync + 'static,
+    ) {
+        self.exec = (threads > 1)
+            .then(|| alloc::sync::Arc::new(par::Exec::Host(alloc::boxed::Box::new(f), threads)));
     }
 
     /// `predict` on the threads `set_threads` allows (one at a time: a second parallel prediction while one runs
@@ -488,9 +538,16 @@ impl Model {
     }
 
     /// `predict_resampled` on the threads `set_threads` allows (see `predict_parallel`).
-    pub fn predict_resampled_parallel(&self, audio: &[f32], sample_rate: u32, mode: Mode) -> Vec<f32> {
+    pub fn predict_resampled_parallel(
+        &self,
+        audio: &[f32],
+        sample_rate: u32,
+        mode: Mode,
+    ) -> Vec<f32> {
         #[cfg(feature = "std")]
-        return par::enter(self.exec.as_ref(), || self.predict_resampled(audio, sample_rate, mode));
+        return par::enter(self.exec.as_ref(), || {
+            self.predict_resampled(audio, sample_rate, mode)
+        });
         #[cfg(not(feature = "std"))]
         self.predict_resampled(audio, sample_rate, mode)
     }
@@ -523,7 +580,10 @@ impl Model {
         if sample_rate == SAMPLE_RATE {
             self.predict(audio, mode)
         } else if RATES.contains(&sample_rate) {
-            self.predict(&resample(first_30s(audio, sample_rate), sample_rate, SAMPLE_RATE), mode)
+            self.predict(
+                &resample(first_30s(audio, sample_rate), sample_rate, SAMPLE_RATE),
+                mode,
+            )
         } else {
             Vec::new()
         }
@@ -557,14 +617,19 @@ impl Model {
         for i in 0..len {
             let p = probs[i];
             if best.len() < k || p.total_cmp(&probs[*best.last().unwrap()]).is_gt() {
-                let pos = best.iter().position(|&j| p.total_cmp(&probs[j]).is_gt()).unwrap_or(best.len());
+                let pos = best
+                    .iter()
+                    .position(|&j| p.total_cmp(&probs[j]).is_gt())
+                    .unwrap_or(best.len());
                 best.insert(pos, i);
                 if best.len() > k {
                     best.pop();
                 }
             }
         }
-        best.into_iter().map(|i| (self.langs[i].as_str(), probs[i])).collect()
+        best.into_iter()
+            .map(|i| (self.langs[i].as_str(), probs[i]))
+            .collect()
     }
 
     /// The close languages of language `i` (indexes into `languages()`): what `restrict` hands its probability to.
@@ -602,7 +667,12 @@ impl Model {
         if x.is_empty() {
             return None;
         }
-        pick(&self.langs, &self.sisters, &self.predict_parallel(x, Mode::Fast), candidates)
+        pick(
+            &self.langs,
+            &self.sisters,
+            &self.predict_parallel(x, Mode::Fast),
+            candidates,
+        )
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
@@ -677,8 +747,11 @@ impl Model {
         layer_norm(&mut x, d, &self.ln_out.0, &self.ln_out.1);
 
         // attention pooling over the frames that saw real audio
-        let mut score: Vec<f32> =
-            x.chunks_exact(d).take(valid).map(|r| dot(r, &self.pool) + self.pool_b[0]).collect();
+        let mut score: Vec<f32> = x
+            .chunks_exact(d)
+            .take(valid)
+            .map(|r| dot(r, &self.pool) + self.pool_b[0])
+            .collect();
         softmax(&mut score);
         let mut pooled = vec![0.0; d];
         for (r, w) in x.chunks_exact(d).zip(&score) {
@@ -706,7 +779,8 @@ impl Model {
             let col0 = hd * dh;
             let mut qh = crate::pool::any(rows * dh);
             for i in 0..rows {
-                qh[i * dh..(i + 1) * dh].copy_from_slice(&qkv[i * 3 * d + col0..i * 3 * d + col0 + dh]);
+                qh[i * dh..(i + 1) * dh]
+                    .copy_from_slice(&qkv[i * 3 * d + col0..i * 3 * d + col0 + dh]);
             }
             let mut att = gemm_attn_qk(&qh, rows, &qkv, t, dh, 3 * d, d + col0);
             give(qh);
@@ -792,7 +866,12 @@ impl Fft400 {
             let a = -2.0 * PI * k as f64 / N_FFT as f64;
             tw400[k] = (a.cos() as f32, a.sin() as f32);
         }
-        Self { hann, tw16, tw25, tw400 }
+        Self {
+            hann,
+            tw16,
+            tw25,
+            tw400,
+        }
     }
 
     #[inline(always)]
@@ -943,7 +1022,11 @@ pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
         for (j, w) in w.iter_mut().enumerate() {
             let dist = (j as f64 - half as f64 + 1.0) - frac;
             let x = dist * cutoff;
-            let sinc = if x.abs() < 1e-9 { 1.0 } else { (PI * x).sin() / (PI * x) };
+            let sinc = if x.abs() < 1e-9 {
+                1.0
+            } else {
+                (PI * x).sin() / (PI * x)
+            };
             let win = 0.5 + 0.5 * (PI * dist / half as f64).cos();
             *w = sinc * win.max(0.0);
             norm += *w;
@@ -999,7 +1082,16 @@ const DEFAULT_GROUPS: &[&[&str]] = &[
 fn resolve_sisters(langs: &[String], names: &[Vec<String>]) -> Vec<Vec<usize>> {
     let index = |c: &str| langs.iter().position(|l| l.eq_ignore_ascii_case(c));
     if names.iter().any(|n| !n.is_empty()) {
-        return names.iter().enumerate().map(|(i, n)| n.iter().filter_map(|c| index(c)).filter(|&j| j != i).collect()).collect();
+        return names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                n.iter()
+                    .filter_map(|c| index(c))
+                    .filter(|&j| j != i)
+                    .collect()
+            })
+            .collect();
     }
     let mut out = vec![Vec::new(); langs.len()];
     for g in DEFAULT_GROUPS {
@@ -1033,9 +1125,16 @@ fn allows(allowed: &str, lang: &str) -> bool {
         || (base(allowed).len() == allowed.len() && allowed.eq_ignore_ascii_case(base(lang)))
 }
 
-fn restrict_probs(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], allowed: &[&str]) -> Vec<f32> {
+fn restrict_probs(
+    langs: &[String],
+    sisters: &[Vec<usize>],
+    probs: &[f32],
+    allowed: &[&str],
+) -> Vec<f32> {
     let n = probs.len().min(langs.len());
-    let ok: Vec<bool> = (0..n).map(|i| allowed.iter().any(|a| allows(a, &langs[i]))).collect();
+    let ok: Vec<bool> = (0..n)
+        .map(|i| allowed.iter().any(|a| allows(a, &langs[i])))
+        .collect();
     if !ok.iter().any(|&b| b) {
         return probs.to_vec();
     }
@@ -1046,7 +1145,13 @@ fn restrict_probs(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], allow
             out[i] += probs[i];
             continue;
         }
-        let best = sisters.get(i).into_iter().flatten().copied().filter(|&j| j < n && ok[j]).max_by(|&a, &b| probs[a].total_cmp(&probs[b]));
+        let best = sisters
+            .get(i)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&j| j < n && ok[j])
+            .max_by(|&a, &b| probs[a].total_cmp(&probs[b]));
         if let Some(j) = best.or(other) {
             out[j] += probs[i];
         }
@@ -1059,15 +1164,28 @@ fn restrict_probs(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], allow
 }
 
 /// See [`Model::detect`]: the likeliest of `candidates`, by its code as listed.
-fn pick(langs: &[String], sisters: &[Vec<usize>], probs: &[f32], candidates: &[&str]) -> Option<(String, f32)> {
+fn pick(
+    langs: &[String],
+    sisters: &[Vec<usize>],
+    probs: &[f32],
+    candidates: &[&str],
+) -> Option<(String, f32)> {
     let probs = restrict_probs(langs, sisters, probs, candidates);
     let listed = |l: &str| candidates.iter().copied().find(|c| allows(c, l));
     let best = (0..probs.len().min(langs.len()))
-        .filter(|&i| if candidates.is_empty() { langs[i] != "other" && langs[i] != "nospeech" } else { listed(&langs[i]).is_some() })
+        .filter(|&i| {
+            if candidates.is_empty() {
+                langs[i] != "other" && langs[i] != "nospeech"
+            } else {
+                listed(&langs[i]).is_some()
+            }
+        })
         .max_by(|&a, &b| probs[a].total_cmp(&probs[b]))?;
     let lang = langs[best].as_str();
     // the more exact of the two codes: "uz-Cyrl" listed for "uz", "ku-Sorani" heard for "ku"
-    let code = listed(lang).filter(|c| c.len() >= lang.len()).unwrap_or(lang);
+    let code = listed(lang)
+        .filter(|c| c.len() >= lang.len())
+        .unwrap_or(lang);
     Some((code.into(), probs[best]))
 }
 
@@ -1101,18 +1219,35 @@ mod restrict_tests {
     fn kurdish_codes() {
         assert_eq!(renamed("ckb"), "ku-Sorani");
         assert_eq!(renamed("kmr"), "ku-Kurmanji");
-        let langs: Vec<String> = ["ku-Sorani", "ku-Kurmanji", "uz", "other"].iter().map(|s| s.to_string()).collect();
+        let langs: Vec<String> = ["ku-Sorani", "ku-Kurmanji", "uz", "other"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let sisters = vec![Vec::new(); 4];
         let p = restrict_probs(&langs, &sisters, &[0.3, 0.3, 0.2, 0.2], &["ku"]);
         assert!(p[0] > 0.29 && p[1] > 0.29 && p[2] == 0.0); // uz: to "other"
-        let p = restrict_probs(&langs, &sisters, &[0.3, 0.3, 0.2, 0.2], &["ku-Sorani", "uz-Cyrl"]);
+        let p = restrict_probs(
+            &langs,
+            &sisters,
+            &[0.3, 0.3, 0.2, 0.2],
+            &["ku-Sorani", "uz-Cyrl"],
+        );
         assert!(p[0] > 0.0 && p[1] == 0.0 && p[2] > 0.0);
     }
 
     /// One language out, always a listed one, by a code the recognizer takes.
     #[test]
     fn pick_is_one_of_the_candidates() {
-        let l = langs(&["en", "ru", "uk", "uz", "sr", "ku-Sorani", "ku-Kurmanji", "other"]);
+        let l = langs(&[
+            "en",
+            "ru",
+            "uk",
+            "uz",
+            "sr",
+            "ku-Sorani",
+            "ku-Kurmanji",
+            "other",
+        ]);
         let s = resolve_sisters(&l, &vec![Vec::new(); 8]);
         let code = |p: [f32; 8], c: &[&str]| pick(&l, &s, &p, c).map(|(c, _)| c);
         let uk = [0.1, 0.2, 0.6, 0.0, 0.0, 0.0, 0.0, 0.1];
@@ -1121,15 +1256,24 @@ mod restrict_tests {
         assert_eq!(code(uk, &["en"]).as_deref(), Some("en")); // never "other"
         assert_eq!(code(uk, &[]).as_deref(), Some("uk"));
         assert_eq!(code(uk, &["xx"]), None);
-        assert_eq!(code([0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.9], &[]).as_deref(), Some("uz"));
+        assert_eq!(
+            code([0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.9], &[]).as_deref(),
+            Some("uz")
+        );
         let uz = [0.1, 0.0, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0];
         assert_eq!(code(uz, &["en", "uz-Cyrl"]).as_deref(), Some("uz-Cyrl"));
-        assert_eq!(code(uz, &["en", "uz-Latn", "uz-Cyrl"]).as_deref(), Some("uz-Latn")); // the first listed
+        assert_eq!(
+            code(uz, &["en", "uz-Latn", "uz-Cyrl"]).as_deref(),
+            Some("uz-Latn")
+        ); // the first listed
         let sr = [0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
         assert_eq!(code(sr, &["sr_latn", "en"]).as_deref(), Some("sr_latn"));
         let ku = [0.0, 0.0, 0.0, 0.0, 0.0, 0.7, 0.3, 0.0];
         assert_eq!(code(ku, &["ku"]).as_deref(), Some("ku-Sorani"));
-        assert_eq!(code(ku, &["ku-Kurmanji", "ku-Sorani"]).as_deref(), Some("ku-Sorani"));
+        assert_eq!(
+            code(ku, &["ku-Kurmanji", "ku-Sorani"]).as_deref(),
+            Some("ku-Sorani")
+        );
     }
 
     fn langs(c: &[&str]) -> Vec<String> {
@@ -1161,10 +1305,17 @@ mod restrict_tests {
     #[test]
     fn embedded_groups_and_subtags() {
         let l = langs(&["id", "ms", "uz"]);
-        let names = vec![vec![String::from("ms")], vec![String::from("id")], Vec::new()];
+        let names = vec![
+            vec![String::from("ms")],
+            vec![String::from("id")],
+            Vec::new(),
+        ];
         let s = resolve_sisters(&l, &names);
         let r = restrict_probs(&l, &s, &[0.3, 0.6, 0.1], &["ID", "uz-Cyrl"]);
-        assert!((r[0] - 0.9).abs() < 1e-6 && (r[2] - 0.1).abs() < 1e-6, "{r:?}");
+        assert!(
+            (r[0] - 0.9).abs() < 1e-6 && (r[2] - 0.1).abs() < 1e-6,
+            "{r:?}"
+        );
     }
 }
 
@@ -1176,14 +1327,24 @@ mod parallel_tests {
     /// the crate; skipped without one).
     #[test]
     fn parallel_matches_serial() {
-        let path = std::env::var("TINYLID_MODEL").unwrap_or_else(|_| String::from(concat!(env!("CARGO_MANIFEST_DIR"), "/models/tinylid.bin")));
-        let Ok(bytes) = std::fs::read(path) else { return };
+        let path = std::env::var("TINYLID_MODEL").unwrap_or_else(|_| {
+            String::from(concat!(env!("CARGO_MANIFEST_DIR"), "/models/tinylid.bin"))
+        });
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
         let mut model = Model::from_bytes(&bytes).unwrap();
-        let audio: Vec<f32> = (0..12 * SAMPLE_RATE as usize).map(|i| (i as f32 * 0.013).sin() * (i as f32 * 0.0007).cos() * 0.4).collect();
+        let audio: Vec<f32> = (0..12 * SAMPLE_RATE as usize)
+            .map(|i| (i as f32 * 0.013).sin() * (i as f32 * 0.0007).cos() * 0.4)
+            .collect();
         let serial = model.predict(&audio, Mode::Fast);
         for threads in [2, 3, 4] {
             model.set_threads(threads);
-            assert_eq!(model.predict_parallel(&audio, Mode::Fast), serial, "{threads} threads");
+            assert_eq!(
+                model.predict_parallel(&audio, Mode::Fast),
+                serial,
+                "{threads} threads"
+            );
         }
     }
 }

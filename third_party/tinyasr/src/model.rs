@@ -16,8 +16,10 @@ use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use crate::compat::F32Ext;
 use crate::fbank::{BINS, Fbank};
+use crate::kernels::{
+    Linear, Packed, Quant, QuantF, Weight, exp, gemm_attn_qk, gemm_attn_wv, ln, sigmoid, tanh,
+};
 use crate::pool::{copy, give, zeros};
-use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm_attn_qk, gemm_attn_wv, ln, sigmoid, tanh};
 
 // ---------------------------------------------------------------------------------------------- weights
 
@@ -139,7 +141,11 @@ impl Data<'_> {
 }
 
 fn f16(h: u16) -> f32 {
-    let (s, e, m) = ((h >> 15) as u32, ((h >> 10) & 0x1f) as u32, (h & 0x3ff) as u32);
+    let (s, e, m) = (
+        (h >> 15) as u32,
+        ((h >> 10) & 0x1f) as u32,
+        (h & 0x3ff) as u32,
+    );
     let bits = if e == 0 {
         if m == 0 {
             s << 31
@@ -166,8 +172,10 @@ pub(crate) type R<T> = Result<T, &'static str>;
 const TRUNCATED: &str = "model file: truncated";
 const BAD: &str = "model file: corrupted tensor header";
 const MISSING: &str = "model file: a tensor is missing (corrupted or wrong version?)";
-pub(crate) const SHAPE: &str = "model file: a tensor has an unexpected shape (corrupted or wrong version?)";
-const SETTING: &str = "model file: a setting is missing or out of range (corrupted or wrong version?)";
+pub(crate) const SHAPE: &str =
+    "model file: a tensor has an unexpected shape (corrupted or wrong version?)";
+const SETTING: &str =
+    "model file: a setting is missing or out of range (corrupted or wrong version?)";
 
 enum Cursor<'a> {
     Bytes(&'a [u8], usize),
@@ -280,8 +288,15 @@ impl<'a> Tensors<'a> {
     #[cfg(feature = "std")]
     #[cold]
     pub fn parse_file(file: std::fs::File) -> R<Tensors<'static>> {
-        let len = file.metadata().map_err(|_| "model file: cannot stat")?.len();
-        Tensors::parse_cursor(Cursor::File(std::io::BufReader::with_capacity(64 * 1024, file), 0, len))
+        let len = file
+            .metadata()
+            .map_err(|_| "model file: cannot stat")?
+            .len();
+        Tensors::parse_cursor(Cursor::File(
+            std::io::BufReader::with_capacity(64 * 1024, file),
+            0,
+            len,
+        ))
     }
 
     #[cold]
@@ -319,7 +334,10 @@ impl<'a> Tensors<'a> {
             let integer = v2 && r.u8()? == 1;
             let nd = r.u8()? as usize;
             let dims = (0..nd).map(|_| r.u32()).collect::<R<Vec<_>>>()?;
-            let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or(BAD)?;
+            let n = dims
+                .iter()
+                .try_fold(1usize, |a, &d| a.checked_mul(d))
+                .ok_or(BAD)?;
             if !integer {
                 r.align4()?;
                 let len = n.checked_mul(4).ok_or(BAD)?;
@@ -345,16 +363,40 @@ impl<'a> Tensors<'a> {
             let ns = total / group;
             let scale_len = ns.checked_mul(if st == 1 { 2 } else { 4 }).ok_or(BAD)?;
             let scale_off = r.skip(scale_len)?;
-            t.insert(k, (dims, TensorMeta::Int { bits, group, row, raw_off, raw_len, scale_off, scale_len, st }));
+            t.insert(
+                k,
+                (
+                    dims,
+                    TensorMeta::Int {
+                        bits,
+                        group,
+                        row,
+                        raw_off,
+                        raw_len,
+                        scale_off,
+                        scale_len,
+                        st,
+                    },
+                ),
+            );
         }
         let pieces = (0..r.u32()?).map(|_| r.str()).collect::<R<Vec<_>>>()?;
-        Ok(Tensors { cfg, text, t, src: r.into_source(), pieces })
+        Ok(Tensors {
+            cfg,
+            text,
+            t,
+            src: r.into_source(),
+            pieces,
+        })
     }
 
     /// A setting, which must lie in lo..=hi.
     pub(crate) fn c(&self, k: &str, lo: usize, hi: usize) -> R<usize> {
         let v = *self.cfg.get(k).ok_or(SETTING)?;
-        usize::try_from(v).ok().filter(|v| (lo..=hi).contains(v)).ok_or(SETTING)
+        usize::try_from(v)
+            .ok()
+            .filter(|v| (lo..=hi).contains(v))
+            .ok_or(SETTING)
     }
 
     fn get(&mut self, k: &str) -> R<(Vec<usize>, Vec<f32>)> {
@@ -372,7 +414,11 @@ impl<'a> Tensors<'a> {
     /// A tensor of lo..=hi values.
     fn vec_in(&mut self, k: &str, lo: usize, hi: usize) -> R<Vec<f32>> {
         let v = self.get(k)?.1;
-        if (lo..=hi).contains(&v.len()) { Ok(v) } else { Err(SHAPE) }
+        if (lo..=hi).contains(&v.len()) {
+            Ok(v)
+        } else {
+            Err(SHAPE)
+        }
     }
 
     pub(crate) fn scalar(&mut self, k: &str) -> R<f32> {
@@ -385,18 +431,40 @@ impl<'a> Tensors<'a> {
         let data = match meta {
             TensorMeta::F32 { off, len } => {
                 let raw = self.src.read_slice(off, len)?;
-                let v = raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+                let v = raw
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
                 Data::F32(v)
             }
-            TensorMeta::Int { bits, group, row, raw_off, raw_len, scale_off, scale_len, st } => {
+            TensorMeta::Int {
+                bits,
+                group,
+                row,
+                raw_off,
+                raw_len,
+                scale_off,
+                scale_len,
+                st,
+            } => {
                 let raw = self.src.read_slice(raw_off, raw_len)?;
                 let sraw = self.src.read_slice(scale_off, scale_len)?;
                 let scale = if st == 1 {
-                    sraw.chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect()
+                    sraw.chunks_exact(2)
+                        .map(|c| f16(u16::from_le_bytes([c[0], c[1]])))
+                        .collect()
                 } else {
-                    sraw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+                    sraw.chunks_exact(4)
+                        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                        .collect()
                 };
-                Data::Int(Ints { bits, group, row, scale, raw })
+                Data::Int(Ints {
+                    bits,
+                    group,
+                    row,
+                    scale,
+                    raw,
+                })
             }
         };
         Ok((dims, data))
@@ -409,7 +477,11 @@ impl<'a> Tensors<'a> {
     /// `k`.weight (n x kk; n None: any n >= 1) and, with `bias`, `k`.bias (n). Integer weights stay integer (`Quant`)
     /// when the groups tile the row exactly; otherwise f32.
     pub(crate) fn linear(&mut self, k: &str, bias: bool, n: Option<usize>, kk: usize) -> R<Linear> {
-        let b = if bias { Some(crate::compat::cat2(k, ".bias")) } else { None };
+        let b = if bias {
+            Some(crate::compat::cat2(k, ".bias"))
+        } else {
+            None
+        };
         self.linear_named(&crate::compat::cat2(k, ".weight"), b.as_deref(), n, kk)
     }
 
@@ -426,11 +498,20 @@ impl<'a> Tensors<'a> {
         let perm = |p: usize| (p % cin) * 9 + p / cin;
         let w = match data {
             Data::Int(q) if q.row == kk && q.group == kk && kk % 16 == 0 => {
-                Weight::Int(Quant::new(cout, kk, kk, q.bits == 4, |j, p| q.code(j, perm(p)), |j, _| q.scale(j, 0)))
+                Weight::Int(Quant::new(
+                    cout,
+                    kk,
+                    kk,
+                    q.bits == 4,
+                    |j, p| q.code(j, perm(p)),
+                    |j, _| q.scale(j, 0),
+                ))
             }
             data => {
                 let v = data.f32(&d);
-                let pv: Vec<f32> = (0..cout * kk).map(|i| v[(i / kk) * kk + perm(i % kk)]).collect();
+                let pv: Vec<f32> = (0..cout * kk)
+                    .map(|i| v[(i / kk) * kk + perm(i % kk)])
+                    .collect();
                 Weight::F32(Packed::from_rows(&pv, cout, kk))
             }
         };
@@ -439,7 +520,13 @@ impl<'a> Tensors<'a> {
 
     /// As `linear`, for tensors not named X.weight / X.bias (the LSTM's weight_ih_l0 ...).
     #[cold]
-    fn linear_named(&mut self, name: &str, bias: Option<&str>, n: Option<usize>, kk: usize) -> R<Linear> {
+    fn linear_named(
+        &mut self,
+        name: &str,
+        bias: Option<&str>,
+        n: Option<usize>,
+        kk: usize,
+    ) -> R<Linear> {
         let (d, data) = self.take(name)?;
         let rows = *d.first().ok_or(SHAPE)?;
         let cols: usize = d[1..].iter().product();
@@ -452,9 +539,14 @@ impl<'a> Tensors<'a> {
         };
         let w = match data {
             // integer weights stay integer (int4 packed two per byte) when the groups tile the row in steps of 16
-            Data::Int(q) if q.row == kk && q.group % 16 == 0 => {
-                Weight::Int(Quant::new(rows, kk, q.group, q.bits == 4, |j, p| q.code(j, p), |j, c| q.scale(j, c * q.group)))
-            }
+            Data::Int(q) if q.row == kk && q.group % 16 == 0 => Weight::Int(Quant::new(
+                rows,
+                kk,
+                q.group,
+                q.bits == 4,
+                |j, p| q.code(j, p),
+                |j, c| q.scale(j, c * q.group),
+            )),
             data => Weight::F32(Packed::from_rows(&data.f32(&d), rows, kk)),
         };
         Ok(Linear { w, b })
@@ -479,7 +571,10 @@ fn swoosh_r(x: &mut [f32]) {
 
 /// softplus(v - shift) - 0.08 v - c, in place.
 fn swoosh(x: &mut [f32], shift: f32, c: f32) {
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     let x = {
         let n = x.len() / 4 * 4;
         crate::kernels::swoosh4(&mut x[..n], shift, c);
@@ -496,7 +591,10 @@ struct BiasNorm {
 
 impl BiasNorm {
     fn load(w: &mut Tensors, k: &str, dim: usize) -> R<BiasNorm> {
-        Ok(BiasNorm { bias: w.vec(&crate::compat::cat2(k, ".bias"), dim)?, scale: exp(w.scalar(&crate::compat::cat2(k, ".log_scale"))?) })
+        Ok(BiasNorm {
+            bias: w.vec(&crate::compat::cat2(k, ".bias"), dim)?,
+            scale: exp(w.scalar(&crate::compat::cat2(k, ".log_scale"))?),
+        })
     }
     fn apply(&self, x: &mut [f32]) {
         let d = self.bias.len();
@@ -521,7 +619,12 @@ fn bypass(orig: &[f32], x: &mut [f32], scale: &[f32]) {
 
 /// x (t rows) += f(x rows, first row, rows) for blocks of rows, one task each: a module's output added to the residual
 /// where it is computed (no separate pass). f may read the block's rows of x (row-wise modules) or ignore them.
-fn add_rows(x: &mut [f32], t: usize, work: usize, f: impl Fn(&[f32], usize, usize) -> Vec<f32> + Sync) {
+fn add_rows(
+    x: &mut [f32],
+    t: usize,
+    work: usize,
+    f: impl Fn(&[f32], usize, usize) -> Vec<f32> + Sync,
+) {
     let d = x.len() / t;
     let rb = crate::par::block_rows(t, RB);
     crate::par::chunks_mut(x, rb * d, work, |b, xo| {
@@ -594,7 +697,15 @@ impl AttnWeights {
     /// Attention weights heads x t x (left + t). `keys`: cached keys (left x heads*qd), updated.
     /// `masked`: key slots to ignore (len left + t).
     /// `pe`: encodings of the relative positions -(left + t - 1) ..= t - 1 (`rel_pes`, the same for every layer).
-    fn apply(&self, x: &[f32], t: usize, keys: Option<&mut Vec<f32>>, left: usize, masked: &[bool], pe: &[f32]) -> Vec<f32> {
+    fn apply(
+        &self,
+        x: &[f32],
+        t: usize,
+        keys: Option<&mut Vec<f32>>,
+        left: usize,
+        masked: &[bool],
+        pe: &[f32],
+    ) -> Vec<f32> {
         let (h, qd, pd) = (self.heads, self.qd, self.pd);
         let y = self.in_proj.apply(x, t);
         let w = y.len() / t;
@@ -614,7 +725,8 @@ impl AttnWeights {
             let (mut qh, mut pt) = (zeros(t * qd), zeros(pd * np));
             // content scores: Q_h (t x qd) K_h^T, as one product
             for i in 0..t {
-                qh[i * qd..(i + 1) * qd].copy_from_slice(&y[i * w + hh * qd..i * w + (hh + 1) * qd]);
+                qh[i * qd..(i + 1) * qd]
+                    .copy_from_slice(&y[i * w + hh * qd..i * w + (hh + 1) * qd]);
             }
             let sc = gemm_attn_qk(&qh, t, &k, tk, qd, qdim, hh * qd);
             out.copy_from_slice(&sc);
@@ -631,7 +743,9 @@ impl AttnWeights {
                 let n0 = t - 1 - i;
                 for c in 0..pd {
                     let pq = y[i * w + 2 * qdim + hh * pd + c];
-                    row.iter_mut().zip(&pt[c * np + n0..c * np + n0 + tk]).for_each(|(r, v)| *r += pq * v);
+                    row.iter_mut()
+                        .zip(&pt[c * np + n0..c * np + n0 + tk])
+                        .for_each(|(r, v)| *r += pq * v);
                 }
                 for (r, &m) in row.iter_mut().zip(masked) {
                     if m {
@@ -663,36 +777,51 @@ const RB: usize = 64;
 /// 64 (then 16) held in registers across all taps (the same sums, in the same order, as one axpy per tap; several
 /// blocks of 16 so the adds are not one dependent chain).
 #[inline(always)]
-fn taps<'a>(out: &mut [f32], init: &[f32], taps: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone) {
+fn taps<'a>(
+    out: &mut [f32],
+    init: &[f32],
+    taps: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone,
+) {
     #[inline(always)]
-    fn block<'a, const B: usize>(out: &mut [f32], init: &[f32], c0: usize, taps: impl Iterator<Item = (&'a [f32], &'a [f32])>) {
+    fn block<'a, const B: usize>(
+        out: &mut [f32],
+        init: &[f32],
+        c0: usize,
+        taps: impl Iterator<Item = (&'a [f32], &'a [f32])>,
+    ) {
         let mut acc: [f32; B] = init[c0..c0 + B].try_into().unwrap();
         for (w, x) in taps {
-            let (w, x): (&[f32; B], &[f32; B]) = (w[c0..c0 + B].try_into().unwrap(), x[c0..c0 + B].try_into().unwrap());
+            let (w, x): (&[f32; B], &[f32; B]) = (
+                w[c0..c0 + B].try_into().unwrap(),
+                x[c0..c0 + B].try_into().unwrap(),
+            );
             for l in 0..B {
                 acc[l] += w[l] * x[l];
             }
         }
         out[c0..c0 + B].copy_from_slice(&acc);
     }
-    crate::kernels::vector(#[inline(always)] || {
-        let d = out.len();
-        let mut c0 = 0;
-        while c0 + 64 <= d {
-            block::<64>(out, init, c0, taps.clone());
-            c0 += 64;
-        }
-        while c0 + 16 <= d {
-            block::<16>(out, init, c0, taps.clone());
-            c0 += 16;
-        }
-        if c0 < d {
-            out[c0..].copy_from_slice(&init[c0..]);
-            for (w, x) in taps {
-                axpy(&mut out[c0..], &w[c0..], &x[c0..]);
+    crate::kernels::vector(
+        #[inline(always)]
+        || {
+            let d = out.len();
+            let mut c0 = 0;
+            while c0 + 64 <= d {
+                block::<64>(out, init, c0, taps.clone());
+                c0 += 64;
             }
-        }
-    });
+            while c0 + 16 <= d {
+                block::<16>(out, init, c0, taps.clone());
+                c0 += 16;
+            }
+            if c0 < d {
+                out[c0..].copy_from_slice(&init[c0..]);
+                for (w, x) in taps {
+                    axpy(&mut out[c0..], &w[c0..], &x[c0..]);
+                }
+            }
+        },
+    );
 }
 
 /// (rows x cols) -> (cols x rows).
@@ -712,11 +841,20 @@ fn weighted(wts: &[f32], heads: usize, t: usize, tk: usize, v: &[f32], d: usize)
     let mut out = zeros(t * heads * d);
     // heads: one task each
     let per_head = crate::par::map(heads, heads * t * tk * d, |hh| {
-        gemm_attn_wv(&wts[hh * t * tk..(hh + 1) * t * tk], t, tk, v, d, vd, hh * d)
+        gemm_attn_wv(
+            &wts[hh * t * tk..(hh + 1) * t * tk],
+            t,
+            tk,
+            v,
+            d,
+            vd,
+            hh * d,
+        )
     });
     for (hh, o) in per_head.iter().enumerate() {
         for i in 0..t {
-            out[i * heads * d + hh * d..i * heads * d + (hh + 1) * d].copy_from_slice(&o[i * d..(i + 1) * d]);
+            out[i * heads * d + hh * d..i * heads * d + (hh + 1) * d]
+                .copy_from_slice(&o[i * d..(i + 1) * d]);
         }
     }
     per_head.into_iter().for_each(give);
@@ -731,12 +869,21 @@ struct SelfAttn {
 
 impl SelfAttn {
     /// x += SelfAttn(x).
-    fn add_to(&self, x: &mut [f32], t: usize, wts: &[f32], tk: usize, cache: Option<&mut Vec<f32>>) {
+    fn add_to(
+        &self,
+        x: &mut [f32],
+        t: usize,
+        wts: &[f32],
+        tk: usize,
+        cache: Option<&mut Vec<f32>>,
+    ) {
         let v = cat_cache(cache, self.inp.apply(x, t));
         let d = self.inp.n() / self.heads;
         let o = weighted(wts, self.heads, t, tk, &v, d);
         let k = o.len() / t;
-        add_rows(x, t, t * k * self.out.n(), |_, r0, r| self.out.apply(&o[r0 * k..(r0 + r) * k], r));
+        add_rows(x, t, t * k * self.out.n(), |_, r0, r| {
+            self.out.apply(&o[r0 * k..(r0 + r) * k], r)
+        });
         give(v);
         give(o);
     }
@@ -750,19 +897,29 @@ struct NonlinAttn {
 
 impl NonlinAttn {
     /// x += NonlinAttn(x). Uses head 0 of the attention weights.
-    fn add_to(&self, x: &mut [f32], t: usize, wts: &[f32], tk: usize, cache: Option<&mut Vec<f32>>) {
+    fn add_to(
+        &self,
+        x: &mut [f32],
+        t: usize,
+        wts: &[f32],
+        tk: usize,
+        cache: Option<&mut Vec<f32>>,
+    ) {
         let hid = self.hid;
         let z = self.inp.apply(x, t);
         let mut xs = zeros(t * hid);
         crate::par::chunks_mut(&mut xs, 64 * hid, t * hid * 16, |b, o| {
-            crate::kernels::vector(#[inline(always)] || {
-                for (i, row) in o.chunks_exact_mut(hid).enumerate() {
-                    let r = &z[(b * 64 + i) * 3 * hid..(b * 64 + i + 1) * 3 * hid];
-                    for c in 0..hid {
-                        row[c] = r[hid + c] * tanh(r[c]);
+            crate::kernels::vector(
+                #[inline(always)]
+                || {
+                    for (i, row) in o.chunks_exact_mut(hid).enumerate() {
+                        let r = &z[(b * 64 + i) * 3 * hid..(b * 64 + i + 1) * 3 * hid];
+                        for c in 0..hid {
+                            row[c] = r[hid + c] * tanh(r[c]);
+                        }
                     }
-                }
-            });
+                },
+            );
         });
         let xs = cat_cache(cache, xs);
         let o = weighted(&wts[..t * tk], 1, t, tk, &xs, hid);
@@ -804,13 +961,16 @@ impl Conv {
         crate::par::chunks_mut(&mut g, rb * d, 2 * t * d * d, |b, o| {
             let r = o.len() / d;
             let z = self.inp.apply(&x[b * rb * d..(b * rb + r) * d], r);
-            crate::kernels::vector(#[inline(always)] || {
-                for (row, z) in o.chunks_exact_mut(d).zip(z.chunks_exact(2 * d)) {
-                    for c in 0..d {
-                        row[c] = z[c] * sigmoid(z[d + c]);
+            crate::kernels::vector(
+                #[inline(always)]
+                || {
+                    for (row, z) in o.chunks_exact_mut(d).zip(z.chunks_exact(2 * d)) {
+                        for c in 0..d {
+                            row[c] = z[c] * sigmoid(z[d + c]);
+                        }
                     }
-                }
-            });
+                },
+            );
             give(z);
         });
         // causal part over (left pad or cache) + this input
@@ -829,12 +989,36 @@ impl Conv {
             let mut b = vec![0.0; d];
             for i in r0..r0 + rows {
                 let a = &mut yo[(i - r0) * d..(i - r0 + 1) * d];
-                taps(a, &self.causal_b, (0..half).map(|u| (&self.causal_w[u * d..(u + 1) * d], &pad[(i + u) * d..(i + u + 1) * d])));
+                taps(
+                    a,
+                    &self.causal_b,
+                    (0..half).map(|u| {
+                        (
+                            &self.causal_w[u * d..(u + 1) * d],
+                            &pad[(i + u) * d..(i + u + 1) * d],
+                        )
+                    }),
+                );
                 // chunkwise part: centred kernel inside this chunk, zero outside, edge-scaled
                 let (u0, u1) = (lp.saturating_sub(i), k.min(t + lp - i));
-                taps(&mut b, &self.chunk_b, (u0..u1).map(|u| (&self.chunk_w[u * d..(u + 1) * d], &g[(i + u - lp) * d..(i + u - lp + 1) * d])));
-                let (l, r) = if t < k { (Some(i), Some(k - t + i)) } else { ((i < k).then_some(i), (i >= t - k).then(|| i - (t - k))) };
-                let row = |j: Option<usize>, half: usize| j.map(|j| &self.scale[(half * k + j) * d..(half * k + j + 1) * d]);
+                taps(
+                    &mut b,
+                    &self.chunk_b,
+                    (u0..u1).map(|u| {
+                        (
+                            &self.chunk_w[u * d..(u + 1) * d],
+                            &g[(i + u - lp) * d..(i + u - lp + 1) * d],
+                        )
+                    }),
+                );
+                let (l, r) = if t < k {
+                    (Some(i), Some(k - t + i))
+                } else {
+                    ((i < k).then_some(i), (i >= t - k).then(|| i - (t - k)))
+                };
+                let row = |j: Option<usize>, half: usize| {
+                    j.map(|j| &self.scale[(half * k + j) * d..(half * k + j + 1) * d])
+                };
                 let (le, re) = (row(l, 0), row(r, 1));
                 match (le, re) {
                     (None, None) => {
@@ -896,10 +1080,19 @@ struct Layer {
 }
 
 impl Layer {
-    fn forward(&self, x: &mut Vec<f32>, t: usize, st: Option<&mut LayerState>, left: usize, masked: &[bool], pe: &[f32]) {
+    fn forward(
+        &self,
+        x: &mut Vec<f32>,
+        t: usize,
+        st: Option<&mut LayerState>,
+        left: usize,
+        masked: &[bool],
+        pe: &[f32],
+    ) {
         let orig = copy(x);
         let tk = left + t;
-        let (mut key, mut nl, mut v1, mut v2, mut c1, mut c2) = (None, None, None, None, None, None);
+        let (mut key, mut nl, mut v1, mut v2, mut c1, mut c2) =
+            (None, None, None, None, None, None);
         if let Some(s) = st {
             key = Some(&mut s.key);
             nl = Some(&mut s.nonlin);
@@ -916,7 +1109,13 @@ impl Layer {
         self.ff2.add_to(x, t);
         let d = x.len() / t;
         let rb = crate::par::block_rows(t, RB);
-        crate::par::chunks_mut(x, rb * d, 8 * t * d, |b, xo| bypass(&orig[b * rb * d..b * rb * d + xo.len()], xo, &self.bypass_mid));
+        crate::par::chunks_mut(x, rb * d, 8 * t * d, |b, xo| {
+            bypass(
+                &orig[b * rb * d..b * rb * d + xo.len()],
+                xo,
+                &self.bypass_mid,
+            )
+        });
         self.sa2.add_to(x, t, &w, tk, v2);
         self.conv2.add_to(x, t, c2);
         self.ff3.add_to(x, t);
@@ -952,7 +1151,10 @@ fn downsample(x: &[f32], t: usize, d: usize, w: &[f32]) -> (Vec<f32>, usize) {
     for i in 0..dt {
         for (k, wk) in w.iter().enumerate() {
             let s = (i * ds + k).min(t - 1);
-            out[i * d..(i + 1) * d].iter_mut().zip(&x[s * d..(s + 1) * d]).for_each(|(o, v)| *o += wk * v);
+            out[i * d..(i + 1) * d]
+                .iter_mut()
+                .zip(&x[s * d..(s + 1) * d])
+                .for_each(|(o, v)| *o += wk * v);
         }
     }
     (out, dt)
@@ -960,10 +1162,20 @@ fn downsample(x: &[f32], t: usize, d: usize, w: &[f32]) -> (Vec<f32>, usize) {
 
 impl Stack {
     /// x: t x dim. `masked`: left-context slots at 50 Hz (len left_full) that hold no audio yet.
-    fn forward(&self, x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState]>, left_full: usize, masked_full: &[bool], pos_dim: usize) {
+    fn forward(
+        &self,
+        x: &mut Vec<f32>,
+        t: usize,
+        st: Option<&mut [LayerState]>,
+        left_full: usize,
+        masked_full: &[bool],
+        pos_dim: usize,
+    ) {
         let d = self.dim;
         let left = left_full / self.ds;
-        let mut masked: Vec<bool> = (0..left).map(|j| masked_full.get(j * self.ds).copied().unwrap_or(false)).collect();
+        let mut masked: Vec<bool> = (0..left)
+            .map(|j| masked_full.get(j * self.ds).copied().unwrap_or(false))
+            .collect();
         if self.ds == 1 {
             masked.resize(left + t, false);
             run(&self.layers, x, t, st, left, &masked, pos_dim);
@@ -984,7 +1196,15 @@ impl Stack {
     }
 }
 
-fn run(layers: &[Layer], x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState]>, left: usize, masked: &[bool], pos_dim: usize) {
+fn run(
+    layers: &[Layer],
+    x: &mut Vec<f32>,
+    t: usize,
+    st: Option<&mut [LayerState]>,
+    left: usize,
+    masked: &[bool],
+    pos_dim: usize,
+) {
     // the relative-position encodings depend on (left, t) alone: once for all the layers of the stack
     let np = left + 2 * t - 1;
     let mut pe = vec![0.0; np * pos_dim];
@@ -994,8 +1214,13 @@ fn run(layers: &[Layer], x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState
         }
     });
     match st {
-        Some(s) => layers.iter().zip(s.iter_mut()).for_each(|(l, s)| l.forward(x, t, Some(s), left, masked, &pe)),
-        None => layers.iter().for_each(|l| l.forward(x, t, None, left, masked, &pe)),
+        Some(s) => layers
+            .iter()
+            .zip(s.iter_mut())
+            .for_each(|(l, s)| l.forward(x, t, Some(s), left, masked, &pe)),
+        None => layers
+            .iter()
+            .for_each(|l| l.forward(x, t, None, left, masked, &pe)),
     }
 }
 
@@ -1003,9 +1228,9 @@ fn run(layers: &[Layer], x: &mut Vec<f32>, t: usize, st: Option<&mut [LayerState
 
 /// Conv2dSubsampling + ConvNeXt, channels-last images (t x f x c).
 struct Embed {
-    c0: Linear, // 1 -> 8, 3x3 (im2col)
-    c1: Linear, // 8 -> 32, 3x3 stride 2
-    c2: Linear, // 32 -> 128, 3x3 stride (1, 2)
+    c0: Linear,     // 1 -> 8, 3x3 (im2col)
+    c1: Linear,     // 8 -> 32, 3x3 stride 2
+    c2: Linear,     // 32 -> 128, 3x3 stride (1, 2)
     dw_w: Vec<f32>, // 7 x 7 x 128 (tap-major)
     dw_b: Vec<f32>,
     pw1: Linear,
@@ -1021,7 +1246,17 @@ const C3: usize = 128;
 /// `pad` rows of zeros before and after (what the next step wants around it, without a copy).
 /// The front end's 3 convolutions have 1, 8 and 32 input channels: a constant, so the copies of each tap unroll.
 #[allow(clippy::too_many_arguments)]
-fn conv3(x: &[f32], t: usize, f: usize, cin: usize, lin: &Linear, st: usize, sf: usize, pf: usize, pad: usize) -> (Vec<f32>, usize, usize) {
+fn conv3(
+    x: &[f32],
+    t: usize,
+    f: usize,
+    cin: usize,
+    lin: &Linear,
+    st: usize,
+    sf: usize,
+    pf: usize,
+    pad: usize,
+) -> (Vec<f32>, usize, usize) {
     match cin {
         1 => conv3c::<1>(x, t, f, lin, st, sf, pf, pad),
         8 => conv3c::<8>(x, t, f, lin, st, sf, pf, pad),
@@ -1031,7 +1266,16 @@ fn conv3(x: &[f32], t: usize, f: usize, cin: usize, lin: &Linear, st: usize, sf:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usize, sf: usize, pf: usize, pad: usize) -> (Vec<f32>, usize, usize) {
+fn conv3c<const CIN: usize>(
+    x: &[f32],
+    t: usize,
+    f: usize,
+    lin: &Linear,
+    st: usize,
+    sf: usize,
+    pf: usize,
+    pad: usize,
+) -> (Vec<f32>, usize, usize) {
     let cin = CIN;
     let to = (t - 3) / st + 1;
     let fo = (f + 2 * pf - 3) / sf + 1;
@@ -1040,33 +1284,42 @@ fn conv3c<const CIN: usize>(x: &[f32], t: usize, f: usize, lin: &Linear, st: usi
     let n = lin.n();
     let mut y = zeros((to + 2 * pad) * fo * n);
     // blocks of tb output time rows: one task each
-    crate::par::chunks_mut(&mut y[pad * fo * n..(pad + to) * fo * n], tb * fo * n, to * fo * 9 * cin * n, |blk, yo| {
-        let (i0, nb) = (blk * tb, yo.len() / (fo * n));
-        let mut col = zeros(nb * fo * 9 * cin);
-        for i in i0..i0 + nb {
-            for j in 0..fo {
-                let row = &mut col[((i - i0) * fo + j) * 9 * cin..((i - i0) * fo + j + 1) * 9 * cin];
-                // tap-major columns (a * 3 + b) * cin + ci (`Tensors::conv_linear`): each tap is cin contiguous inputs
-                for a in 0..3 {
-                    for b in 0..3 {
-                        let (tt, ff) = (i * st + a, (j * sf + b) as isize - pf as isize);
-                        let d: &mut [f32; CIN] = (&mut row[(a * 3 + b) * cin..(a * 3 + b + 1) * cin]).try_into().unwrap();
-                        *d = if ff >= 0 && (ff as usize) < f {
-                            let s0 = (tt * f + ff as usize) * cin;
-                            x[s0..s0 + cin].try_into().unwrap()
-                        } else {
-                            [0.0; CIN]
-                        };
+    crate::par::chunks_mut(
+        &mut y[pad * fo * n..(pad + to) * fo * n],
+        tb * fo * n,
+        to * fo * 9 * cin * n,
+        |blk, yo| {
+            let (i0, nb) = (blk * tb, yo.len() / (fo * n));
+            let mut col = zeros(nb * fo * 9 * cin);
+            for i in i0..i0 + nb {
+                for j in 0..fo {
+                    let row =
+                        &mut col[((i - i0) * fo + j) * 9 * cin..((i - i0) * fo + j + 1) * 9 * cin];
+                    // tap-major columns (a * 3 + b) * cin + ci (`Tensors::conv_linear`): each tap is cin contiguous inputs
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            let (tt, ff) = (i * st + a, (j * sf + b) as isize - pf as isize);
+                            let d: &mut [f32; CIN] = (&mut row
+                                [(a * 3 + b) * cin..(a * 3 + b + 1) * cin])
+                                .try_into()
+                                .unwrap();
+                            *d = if ff >= 0 && (ff as usize) < f {
+                                let s0 = (tt * f + ff as usize) * cin;
+                                x[s0..s0 + cin].try_into().unwrap()
+                            } else {
+                                [0.0; CIN]
+                            };
+                        }
                     }
                 }
             }
-        }
-        let mut yb = lin.apply(&col, nb * fo);
-        swoosh_r(&mut yb);
-        yo.copy_from_slice(&yb);
-        give(col);
-        give(yb);
-    });
+            let mut yb = lin.apply(&col, nb * fo);
+            swoosh_r(&mut yb);
+            yo.copy_from_slice(&yb);
+            give(col);
+            give(yb);
+        },
+    );
     (y, to, fo)
 }
 
@@ -1100,9 +1353,18 @@ impl Embed {
                     let (f0, f1) = (3usize.saturating_sub(f), 7.min(FW + 3 - f));
                     let tap = |dt: usize, df: usize| {
                         let ff = f + df - 3;
-                        (&self.dw_w[(dt * 7 + df) * C3..(dt * 7 + df + 1) * C3], &rows[(i + dt) * row + ff * C3..(i + dt) * row + (ff + 1) * C3])
+                        (
+                            &self.dw_w[(dt * 7 + df) * C3..(dt * 7 + df + 1) * C3],
+                            &rows[(i + dt) * row + ff * C3..(i + dt) * row + (ff + 1) * C3],
+                        )
                     };
-                    taps(a, &self.dw_b, (0..7).flat_map(|dt| (f0..f1).map(move |df| (dt, df))).map(|(dt, df)| tap(dt, df)));
+                    taps(
+                        a,
+                        &self.dw_b,
+                        (0..7)
+                            .flat_map(|dt| (f0..f1).map(move |df| (dt, df)))
+                            .map(|(dt, df)| tap(dt, df)),
+                    );
                 }
             }
             let mut h = self.pw1.apply(&y, nb * FW);
@@ -1132,7 +1394,6 @@ pub struct Token {
     pub logp: f32,
 }
 
-
 struct Joiner {
     enc: Linear,
     dec: Linear,
@@ -1154,12 +1415,17 @@ struct Head {
 /// erf (Abramowitz & Stegun 7.1.26, |error| < 1.5e-7), for the exact GELU the head was trained with.
 fn erf(x: f32) -> f32 {
     let t = 1.0 / (1.0 + 0.327_591_1 * x.abs());
-    let y = 1.0 - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t + 0.254_829_6) * t * exp(-x * x);
+    let y = 1.0
+        - (((((1.061_405_4 * t - 1.453_152_1) * t) + 1.421_413_7) * t - 0.284_496_74) * t
+            + 0.254_829_6)
+            * t
+            * exp(-x * x);
     if x < 0.0 { -y } else { y }
 }
 
 fn gelu(x: &mut [f32]) {
-    x.iter_mut().for_each(|v| *v = 0.5 * *v * (1.0 + erf(*v * core::f32::consts::FRAC_1_SQRT_2)));
+    x.iter_mut()
+        .for_each(|v| *v = 0.5 * *v * (1.0 + erf(*v * core::f32::consts::FRAC_1_SQRT_2)));
 }
 
 impl Head {
@@ -1200,7 +1466,9 @@ impl Head {
         let z: f32 = wts.iter().sum();
         let mut x = vec![0.0; 2 * hd];
         for (i, row) in h.chunks_exact(hd).enumerate() {
-            row.iter().enumerate().for_each(|(j, v)| x[j] += wts[i] / z * v);
+            row.iter()
+                .enumerate()
+                .for_each(|(j, v)| x[j] += wts[i] / z * v);
         }
         x[hd..].copy_from_slice(&h[(valid - 1) * hd..]);
         let mut dd = self.d.apply(dec, 1);
@@ -1215,8 +1483,8 @@ impl Head {
 /// v5.9t hybrid decoder: an LSTM over the whole token history, added to the stateless output through a scalar gate
 /// (decoder.py: embedding_out + gate * lstm_proj(lstm(embedding(y)))). One step per emitted token.
 struct Lstm {
-    ih: Linear, // 4H x D, bias = b_ih + b_hh
-    hh: Linear, // 4H x H
+    ih: Linear,   // 4H x D, bias = b_ih + b_hh
+    hh: Linear,   // 4H x H
     proj: Linear, // D x H
     gate: f32,
     hidden: usize,
@@ -1229,13 +1497,21 @@ impl Lstm {
         let mut g = self.ih.apply(x, 1);
         let r = self.hh.apply(h, 1);
         g.iter_mut().zip(&r).for_each(|(a, b)| *a += b);
-        crate::kernels::vector(#[inline(always)] || {
-            for j in 0..n {
-                let (i, f, gg, o) = (sigmoid(g[j]), sigmoid(g[n + j]), tanh(g[2 * n + j]), sigmoid(g[3 * n + j]));
-                c[j] = f * c[j] + i * gg;
-                h[j] = o * tanh(c[j]);
-            }
-        });
+        crate::kernels::vector(
+            #[inline(always)]
+            || {
+                for j in 0..n {
+                    let (i, f, gg, o) = (
+                        sigmoid(g[j]),
+                        sigmoid(g[n + j]),
+                        tanh(g[2 * n + j]),
+                        sigmoid(g[3 * n + j]),
+                    );
+                    c[j] = f * c[j] + i * gg;
+                    h[j] = o * tanh(c[j]);
+                }
+            },
+        );
     }
 }
 
@@ -1333,9 +1609,9 @@ pub struct Hyp {
 
 struct DecConv2 {
     k2: usize,
-    dw_w: Vec<f32>, // dec_dim x k2
-    dw_b: Vec<f32>, // dec_dim
-    lin_in: Linear, // dec_dim -> dec_dim (chunked into v, g)
+    dw_w: Vec<f32>,  // dec_dim x k2
+    dw_b: Vec<f32>,  // dec_dim
+    lin_in: Linear,  // dec_dim -> dec_dim (chunked into v, g)
     lin_out: Linear, // dec_dim/2 -> dec_dim
     gate: f32,
 }
@@ -1404,8 +1680,16 @@ pub enum Units {
 
 impl LangInfo {
     pub(crate) fn new(code: &str) -> LangInfo {
-        LangInfo { code: code.into(), code0: crate::compat::cat2(code, "\0"), full_stop: '.', quotes: None, own: String::new(), units: Units::Word,
-                   ends: String::new(), trim: String::new() }
+        LangInfo {
+            code: code.into(),
+            code0: crate::compat::cat2(code, "\0"),
+            full_stop: '.',
+            quotes: None,
+            own: String::new(),
+            units: Units::Word,
+            ends: String::new(),
+            trim: String::new(),
+        }
     }
 }
 
@@ -1414,7 +1698,12 @@ impl LangInfo {
 fn legacy_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
     const V2: [&str; 9] = ["en", "ru", "uk", "es", "it", "pt", "uz", "fa", "km"];
     let codes: Vec<&str> = if w.cfg.contains_key("lang.0") {
-        (0..n).map(|k| w.c(&crate::compat::cat_idx("lang.", k, ""), 0, V2.len() - 1).map(|i| V2[i])).collect::<R<_>>()?
+        (0..n)
+            .map(|k| {
+                w.c(&crate::compat::cat_idx("lang.", k, ""), 0, V2.len() - 1)
+                    .map(|i| V2[i])
+            })
+            .collect::<R<_>>()?
     } else {
         match n {
             3 => vec!["en", "ru", "uk"],
@@ -1439,44 +1728,81 @@ fn legacy_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
 /// The languages of a TZF3 file: every rule from its text settings.
 #[cold]
 fn file_langs(w: &Tensors, n: usize) -> R<Vec<LangInfo>> {
-    let one = |k: usize, key: &str| w.text.get(&crate::compat::cat2(&crate::compat::cat_idx("lang.", k, "."), key)).and_then(|s| s.chars().next());
+    let one = |k: usize, key: &str| {
+        w.text
+            .get(&crate::compat::cat2(
+                &crate::compat::cat_idx("lang.", k, "."),
+                key,
+            ))
+            .and_then(|s| s.chars().next())
+    };
     (0..n)
         .map(|k| {
-            let code = w.text.get(&crate::compat::cat_idx("lang.", k, "")).filter(|c| !c.is_empty()).ok_or(SETTING)?;
+            let code = w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ""))
+                .filter(|c| !c.is_empty())
+                .ok_or(SETTING)?;
             let mut l = LangInfo::new(code);
             l.full_stop = one(k, "full_stop").unwrap_or('.');
-            l.quotes = w.text.get(&crate::compat::cat_idx("lang.", k, ".quotes")).and_then(|q| {
-                let mut c = q.chars();
-                Some((c.next()?, c.next()?))
-            });
-            l.own = w.text.get(&crate::compat::cat_idx("lang.", k, ".own")).cloned().unwrap_or_default();
+            l.quotes = w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ".quotes"))
+                .and_then(|q| {
+                    let mut c = q.chars();
+                    Some((c.next()?, c.next()?))
+                });
+            l.own = w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ".own"))
+                .cloned()
+                .unwrap_or_default();
             // Khmer files (en-km) set only the TZF3 syllable flag; a TZF6 file names its units
-            if w.cfg.get(&crate::compat::cat_idx("lang.", k, ".syllables")).is_some_and(|&v| v != 0) {
+            if w.cfg
+                .get(&crate::compat::cat_idx("lang.", k, ".syllables"))
+                .is_some_and(|&v| v != 0)
+            {
                 l.units = Units::Khmer;
             }
-            match w.text.get(&crate::compat::cat_idx("lang.", k, ".units")).map(String::as_str) {
+            match w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ".units"))
+                .map(String::as_str)
+            {
                 Some("char") => l.units = Units::Char,
                 Some("khmer") => l.units = Units::Khmer,
                 Some("word") => l.units = Units::Word,
                 Some(_) => return Err("model file: unknown lang.K.units"),
                 None => {}
             }
-            l.ends = w.text.get(&crate::compat::cat_idx("lang.", k, ".ends")).cloned().unwrap_or_default();
-            l.trim = w.text.get(&crate::compat::cat_idx("lang.", k, ".trim")).cloned().unwrap_or_default();
+            l.ends = w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ".ends"))
+                .cloned()
+                .unwrap_or_default();
+            l.trim = w
+                .text
+                .get(&crate::compat::cat_idx("lang.", k, ".trim"))
+                .cloned()
+                .unwrap_or_default();
             Ok(l)
         })
         .collect()
 }
 
-impl Model {
-}
+impl Model {}
 
 /// Most tokens emitted on one encoder frame in greedy search (from the MAX_SYMBOLS env var in std builds).
 #[cfg(feature = "std")]
 static MAX_SYMBOLS_ENV: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 #[cfg(feature = "std")]
 fn max_symbols() -> usize {
-    *MAX_SYMBOLS_ENV.get_or_init(|| std::env::var("MAX_SYMBOLS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
+    *MAX_SYMBOLS_ENV.get_or_init(|| {
+        std::env::var("MAX_SYMBOLS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(3)
+    })
 }
 #[cfg(not(feature = "std"))]
 fn max_symbols() -> usize {
@@ -1506,7 +1832,8 @@ impl Model {
         let left = w.c("left_context", 0, 1024)?;
         let chunk = w.c("chunk", 1, 512)?;
         let context = w.c("context", 1, 16)?;
-        let is_zap = w.text.get("arch").map(String::as_str) == Some("zapformer") || w.cfg.get("arch") == Some(&1);
+        let is_zap = w.text.get("arch").map(String::as_str) == Some("zapformer")
+            || w.cfg.get("arch") == Some(&1);
         let (embed, stacks, out_down, zap, d0, enc_dim, pos_dim) = if is_zap {
             let z = crate::zapformer::ZapEncoder::load(&mut w)?;
             let (d0, enc_dim) = (z.d0, z.enc_dim);
@@ -1516,129 +1843,225 @@ impl Model {
             let pos_dim = w.c("pos_dim", 2, 1024)?;
             let mut stacks: Vec<Stack> = Vec::new();
             for s in 0..ns {
-            let g = |w: &Tensors, k: &str, lo, hi| w.c(&crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""), lo, hi);
-            let dim = g(&w, "encoder_dim", 4, 4096)?;
-            let nl = g(&w, "num_encoder_layers", 1, 64)?;
-            let ds = g(&w, "downsampling_factor", 1, 64)?;
-            let heads = g(&w, "num_heads", 1, 64)?;
-            let qd = g(&w, "query_head_dim", 1, 1024)?;
-            let pd = g(&w, "pos_head_dim", 1, 1024)?;
-            let kernel = g(&w, "cnn_module_kernel", 1, 255)?;
-            let half = kernel / 2 + 1;
-            let hid = 3 * dim / 4;
-            let base = crate::compat::cat_idx("encoder.encoders.", s, if ds == 1 { "" } else { ".encoder" });
-            let mut layers: Vec<Layer> = Vec::new();
-            for l in 0..nl {
-                let p = crate::compat::cat_idx(&crate::compat::cat2(&base, ".layers."), l, "");
-                let ff = |w: &mut Tensors, n: &str| -> R<FeedForward> {
-                    let pn = crate::compat::cat3(&p, ".", n);
-                    let inp = w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
-                    let out = w.linear(&crate::compat::cat2(&pn, ".out_proj"), true, Some(dim), inp.n())?;
-                    Ok(FeedForward { inp, out })
+                let g = |w: &Tensors, k: &str, lo, hi| {
+                    w.c(
+                        &crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""),
+                        lo,
+                        hi,
+                    )
                 };
-                let conv = |w: &mut Tensors, n: &str| -> R<Conv> {
-                    let pn = crate::compat::cat3(&p, ".", n);
-                    let q = |x: &str| crate::compat::cat3(&pn, ".", x);
-                    let sc = w.vec(&q("depthwise_conv.chunkwise_conv_scale"), 2 * dim * kernel)?;
-                    let (l, r) = sc.split_at(dim * kernel);
-                    let mut scale = transpose(l, dim, kernel);
-                    scale.extend(transpose(r, dim, kernel));
-                    Ok(Conv {
-                        inp: w.linear(&q("in_proj"), true, Some(2 * dim), dim)?,
-                        causal_w: transpose(&w.vec(&q("depthwise_conv.causal_conv.weight"), dim * half)?, dim, half),
-                        causal_b: w.vec(&q("depthwise_conv.causal_conv.bias"), dim)?,
-                        chunk_w: transpose(&w.vec(&q("depthwise_conv.chunkwise_conv.weight"), dim * kernel)?, dim, kernel),
-                        chunk_b: w.vec(&q("depthwise_conv.chunkwise_conv.bias"), dim)?,
-                        scale,
-                        out: w.linear(&q("out_proj"), true, Some(dim), dim)?,
-                        dim,
-                        kernel,
-                    })
-                };
-                let sa = |w: &mut Tensors, n: &str| -> R<SelfAttn> {
-                    let pn = crate::compat::cat3(&p, ".", n);
-                    let inp = w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
-                    if inp.n() % heads != 0 {
-                        return Err(SHAPE);
+                let dim = g(&w, "encoder_dim", 4, 4096)?;
+                let nl = g(&w, "num_encoder_layers", 1, 64)?;
+                let ds = g(&w, "downsampling_factor", 1, 64)?;
+                let heads = g(&w, "num_heads", 1, 64)?;
+                let qd = g(&w, "query_head_dim", 1, 1024)?;
+                let pd = g(&w, "pos_head_dim", 1, 1024)?;
+                let kernel = g(&w, "cnn_module_kernel", 1, 255)?;
+                let half = kernel / 2 + 1;
+                let hid = 3 * dim / 4;
+                let base = crate::compat::cat_idx(
+                    "encoder.encoders.",
+                    s,
+                    if ds == 1 { "" } else { ".encoder" },
+                );
+                let mut layers: Vec<Layer> = Vec::new();
+                for l in 0..nl {
+                    let p = crate::compat::cat_idx(&crate::compat::cat2(&base, ".layers."), l, "");
+                    let ff = |w: &mut Tensors, n: &str| -> R<FeedForward> {
+                        let pn = crate::compat::cat3(&p, ".", n);
+                        let inp =
+                            w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
+                        let out = w.linear(
+                            &crate::compat::cat2(&pn, ".out_proj"),
+                            true,
+                            Some(dim),
+                            inp.n(),
+                        )?;
+                        Ok(FeedForward { inp, out })
+                    };
+                    let conv = |w: &mut Tensors, n: &str| -> R<Conv> {
+                        let pn = crate::compat::cat3(&p, ".", n);
+                        let q = |x: &str| crate::compat::cat3(&pn, ".", x);
+                        let sc =
+                            w.vec(&q("depthwise_conv.chunkwise_conv_scale"), 2 * dim * kernel)?;
+                        let (l, r) = sc.split_at(dim * kernel);
+                        let mut scale = transpose(l, dim, kernel);
+                        scale.extend(transpose(r, dim, kernel));
+                        Ok(Conv {
+                            inp: w.linear(&q("in_proj"), true, Some(2 * dim), dim)?,
+                            causal_w: transpose(
+                                &w.vec(&q("depthwise_conv.causal_conv.weight"), dim * half)?,
+                                dim,
+                                half,
+                            ),
+                            causal_b: w.vec(&q("depthwise_conv.causal_conv.bias"), dim)?,
+                            chunk_w: transpose(
+                                &w.vec(&q("depthwise_conv.chunkwise_conv.weight"), dim * kernel)?,
+                                dim,
+                                kernel,
+                            ),
+                            chunk_b: w.vec(&q("depthwise_conv.chunkwise_conv.bias"), dim)?,
+                            scale,
+                            out: w.linear(&q("out_proj"), true, Some(dim), dim)?,
+                            dim,
+                            kernel,
+                        })
+                    };
+                    let sa = |w: &mut Tensors, n: &str| -> R<SelfAttn> {
+                        let pn = crate::compat::cat3(&p, ".", n);
+                        let inp =
+                            w.linear(&crate::compat::cat2(&pn, ".in_proj"), true, None, dim)?;
+                        if inp.n() % heads != 0 {
+                            return Err(SHAPE);
+                        }
+                        let out = w.linear(
+                            &crate::compat::cat2(&pn, ".out_proj"),
+                            true,
+                            Some(dim),
+                            inp.n(),
+                        )?;
+                        Ok(SelfAttn { inp, out, heads })
+                    };
+                    let layer = Layer {
+                        attn: AttnWeights {
+                            in_proj: w.linear(
+                                &crate::compat::cat2(&p, ".self_attn_weights.in_proj"),
+                                true,
+                                Some(2 * heads * qd + heads * pd),
+                                dim,
+                            )?,
+                            pos: w.linear(
+                                &crate::compat::cat2(&p, ".self_attn_weights.linear_pos"),
+                                false,
+                                Some(heads * pd),
+                                pos_dim,
+                            )?,
+                            heads,
+                            qd,
+                            pd,
+                        },
+                        ff1: ff(&mut w, "feed_forward1")?,
+                        ff2: ff(&mut w, "feed_forward2")?,
+                        ff3: ff(&mut w, "feed_forward3")?,
+                        nonlin: NonlinAttn {
+                            inp: w.linear(
+                                &crate::compat::cat2(&p, ".nonlin_attention.in_proj"),
+                                true,
+                                Some(3 * hid),
+                                dim,
+                            )?,
+                            out: w.linear(
+                                &crate::compat::cat2(&p, ".nonlin_attention.out_proj"),
+                                true,
+                                Some(dim),
+                                hid,
+                            )?,
+                            hid,
+                        },
+                        sa1: sa(&mut w, "self_attn1")?,
+                        sa2: sa(&mut w, "self_attn2")?,
+                        conv1: conv(&mut w, "conv_module1")?,
+                        conv2: conv(&mut w, "conv_module2")?,
+                        norm: BiasNorm::load(&mut w, &crate::compat::cat2(&p, ".norm"), dim)?,
+                        bypass: w.vec(&crate::compat::cat2(&p, ".bypass.bypass_scale"), dim)?,
+                        bypass_mid: w
+                            .vec(&crate::compat::cat2(&p, ".bypass_mid.bypass_scale"), dim)?,
+                    };
+                    // the streaming state of every layer is laid out as layer 0's
+                    if let Some(l0) = layers.first() {
+                        if layer.sa1.inp.n() != l0.sa1.inp.n()
+                            || layer.sa2.inp.n() != l0.sa2.inp.n()
+                        {
+                            return Err(SHAPE);
+                        }
                     }
-                    let out = w.linear(&crate::compat::cat2(&pn, ".out_proj"), true, Some(dim), inp.n())?;
-                    Ok(SelfAttn { inp, out, heads })
-                };
-                let layer = Layer {
-                    attn: AttnWeights {
-                        in_proj: w.linear(&crate::compat::cat2(&p, ".self_attn_weights.in_proj"), true, Some(2 * heads * qd + heads * pd), dim)?,
-                        pos: w.linear(&crate::compat::cat2(&p, ".self_attn_weights.linear_pos"), false, Some(heads * pd), pos_dim)?,
-                        heads,
-                        qd,
-                        pd,
-                    },
-                    ff1: ff(&mut w, "feed_forward1")?,
-                    ff2: ff(&mut w, "feed_forward2")?,
-                    ff3: ff(&mut w, "feed_forward3")?,
-                    nonlin: NonlinAttn {
-                        inp: w.linear(&crate::compat::cat2(&p, ".nonlin_attention.in_proj"), true, Some(3 * hid), dim)?,
-                        out: w.linear(&crate::compat::cat2(&p, ".nonlin_attention.out_proj"), true, Some(dim), hid)?,
-                        hid,
-                    },
-                    sa1: sa(&mut w, "self_attn1")?,
-                    sa2: sa(&mut w, "self_attn2")?,
-                    conv1: conv(&mut w, "conv_module1")?,
-                    conv2: conv(&mut w, "conv_module2")?,
-                    norm: BiasNorm::load(&mut w, &crate::compat::cat2(&p, ".norm"), dim)?,
-                    bypass: w.vec(&crate::compat::cat2(&p, ".bypass.bypass_scale"), dim)?,
-                    bypass_mid: w.vec(&crate::compat::cat2(&p, ".bypass_mid.bypass_scale"), dim)?,
-                };
-                // the streaming state of every layer is laid out as layer 0's
-                if let Some(l0) = layers.first() {
-                    if layer.sa1.inp.n() != l0.sa1.inp.n() || layer.sa2.inp.n() != l0.sa2.inp.n() {
-                        return Err(SHAPE);
-                    }
+                    layers.push(layer);
                 }
-                layers.push(layer);
+                let (down, combine) = if ds == 1 {
+                    (vec![], vec![])
+                } else {
+                    (
+                        softmax(&w.vec(
+                            &crate::compat::cat_idx("encoder.encoders.", s, ".downsample.bias"),
+                            ds,
+                        )?),
+                        w.vec(
+                            &crate::compat::cat_idx(
+                                "encoder.encoders.",
+                                s,
+                                ".out_combiner.bypass_scale",
+                            ),
+                            dim,
+                        )?,
+                    )
+                };
+                stacks.push(Stack {
+                    layers,
+                    dim,
+                    ds,
+                    down,
+                    combine,
+                });
             }
-            let (down, combine) = if ds == 1 {
-                (vec![], vec![])
-            } else {
-                (softmax(&w.vec(&crate::compat::cat_idx("encoder.encoders.", s, ".downsample.bias"), ds)?), w.vec(&crate::compat::cat_idx("encoder.encoders.", s, ".out_combiner.bypass_scale"), dim)?)
+            let d0 = stacks[0].dim;
+            let enc_dim = stacks.iter().map(|s| s.dim).max().unwrap_or(d0); // the full-dim output (`encode`)
+            let out_down = softmax(&w.vec_in("encoder.downsample_output.bias", 1, 64)?);
+            // front end: im2col weights stay PyTorch (cout, cin*9); `out` takes (f, c) instead of (c, f)
+            let (od, odata) = w.take("encoder_embed.out.weight")?;
+            let ok = FW * C3;
+            if od.first() != Some(&d0) || od[1..].iter().product::<usize>() != ok {
+                return Err(SHAPE);
+            }
+            // column f * C3 + c reads PyTorch's c * FW + f
+            let perm = |p: usize| (p % C3) * FW + p / C3;
+            let out_w = match odata {
+                Data::Int(q) if q.per_row(ok) => Weight::I8(QuantF::new(
+                    d0,
+                    ok,
+                    |j, p| q.code(j, perm(p)),
+                    |j| q.scale(j, 0),
+                )),
+                data => {
+                    let ow = data.f32(&od);
+                    let ow2: Vec<f32> = (0..d0 * ok)
+                        .map(|i| ow[(i / ok) * ok + perm(i % ok)])
+                        .collect();
+                    Weight::F32(Packed::from_rows(&ow2, d0, ok))
+                }
             };
-            stacks.push(Stack { layers, dim, ds, down, combine });
-        }
-        let d0 = stacks[0].dim;
-        let enc_dim = stacks.iter().map(|s| s.dim).max().unwrap_or(d0); // the full-dim output (`encode`)
-        let out_down = softmax(&w.vec_in("encoder.downsample_output.bias", 1, 64)?);
-        // front end: im2col weights stay PyTorch (cout, cin*9); `out` takes (f, c) instead of (c, f)
-        let (od, odata) = w.take("encoder_embed.out.weight")?;
-        let ok = FW * C3;
-        if od.first() != Some(&d0) || od[1..].iter().product::<usize>() != ok {
-            return Err(SHAPE);
-        }
-        // column f * C3 + c reads PyTorch's c * FW + f
-        let perm = |p: usize| (p % C3) * FW + p / C3;
-        let out_w = match odata {
-            Data::Int(q) if q.per_row(ok) => Weight::I8(QuantF::new(d0, ok, |j, p| q.code(j, perm(p)), |j| q.scale(j, 0))),
-            data => {
-                let ow = data.f32(&od);
-                let ow2: Vec<f32> = (0..d0 * ok).map(|i| ow[(i / ok) * ok + perm(i % ok)]).collect();
-                Weight::F32(Packed::from_rows(&ow2, d0, ok))
-            }
-        };
-        let pw1 = w.linear("encoder_embed.convnext.pointwise_conv1", true, None, C3)?;
+            let pw1 = w.linear("encoder_embed.convnext.pointwise_conv1", true, None, C3)?;
             let embed = Embed {
                 c0: w.conv_linear("encoder_embed.conv.0", 8, 1)?,
                 c1: w.conv_linear("encoder_embed.conv.4", 32, 8)?,
                 c2: w.conv_linear("encoder_embed.conv.7", C3, 32)?,
-                dw_w: transpose(&w.vec("encoder_embed.convnext.depthwise_conv.weight", C3 * 49)?, C3, 49),
+                dw_w: transpose(
+                    &w.vec("encoder_embed.convnext.depthwise_conv.weight", C3 * 49)?,
+                    C3,
+                    49,
+                ),
                 dw_b: w.vec("encoder_embed.convnext.depthwise_conv.bias", C3)?,
-                pw2: w.linear("encoder_embed.convnext.pointwise_conv2", true, Some(C3), pw1.n())?,
+                pw2: w.linear(
+                    "encoder_embed.convnext.pointwise_conv2",
+                    true,
+                    Some(C3),
+                    pw1.n(),
+                )?,
                 pw1,
-                out: Linear { w: out_w, b: Some(w.vec("encoder_embed.out.bias", d0)?) },
+                out: Linear {
+                    w: out_w,
+                    b: Some(w.vec("encoder_embed.out.bias", d0)?),
+                },
                 norm: BiasNorm::load(&mut w, "encoder_embed.out_norm", d0)?,
             };
             (Some(embed), stacks, out_down, None, d0, enc_dim, pos_dim)
         };
         // the languages: the file's own codes and rules (TZF3), or those of the version 2 codes
         let n = w.c("n_langs", 1, 256)?;
-        let langs = if w.text.is_empty() { legacy_langs(&w, n)? } else { file_langs(&w, n)? };
+        let langs = if w.text.is_empty() {
+            legacy_langs(&w, n)?
+        } else {
+            file_langs(&w, n)?
+        };
         let le = w.get("lang_embed.weight")?.1;
         if le.len() < n * d0 {
             return Err(SHAPE);
@@ -1652,13 +2075,19 @@ impl Model {
         }
         let dec_emb = match demb {
             Data::Int(q) if q.per_row(dec_dim) => Emb::I8 {
-                q: (0..dd[0] * dec_dim).map(|i| q.code(i / dec_dim, i % dec_dim)).collect(),
+                q: (0..dd[0] * dec_dim)
+                    .map(|i| q.code(i / dec_dim, i % dec_dim))
+                    .collect(),
                 s: (0..dd[0]).map(|r| q.scale(r, 0)).collect(),
                 d: dec_dim,
             },
             data => Emb::F32(data.f32(&dd), dec_dim),
         };
-        let dec_conv2_k = if w.cfg.contains_key("dec_conv2_k") { w.c("dec_conv2_k", 0, 16)? } else { 0 };
+        let dec_conv2_k = if w.cfg.contains_key("dec_conv2_k") {
+            w.c("dec_conv2_k", 0, 16)?
+        } else {
+            0
+        };
         let k1 = if dec_conv2_k > 1 {
             let k = context.checked_sub(dec_conv2_k - 1).ok_or(SETTING)?;
             if k == 0 || dec_dim % 2 != 0 {
@@ -1678,7 +2107,8 @@ impl Model {
                     let o = g * 4 + l;
                     for i in 0..4 {
                         for k in 0..k1 {
-                            packed[(g * k1 + k) * 16 + i * 4 + l] = dec_conv_raw[(o * 4 + i) * k1 + k];
+                            packed[(g * k1 + k) * 16 + i * 4 + l] =
+                                dec_conv_raw[(o * 4 + i) * k1 + k];
                         }
                     }
                 }
@@ -1696,7 +2126,14 @@ impl Model {
             if !gate.is_finite() {
                 return Err(SHAPE);
             }
-            Some(DecConv2 { k2: dec_conv2_k, dw_w, dw_b, lin_in, lin_out, gate })
+            Some(DecConv2 {
+                k2: dec_conv2_k,
+                dw_w,
+                dw_b,
+                lin_in,
+                lin_out,
+                gate,
+            })
         } else {
             None
         };
@@ -1705,7 +2142,9 @@ impl Model {
             if ld.len() < n * dec_dim {
                 return Err(SHAPE);
             }
-            (0..n).map(|k| ld[k * dec_dim..(k + 1) * dec_dim].to_vec()).collect()
+            (0..n)
+                .map(|k| ld[k * dec_dim..(k + 1) * dec_dim].to_vec())
+                .collect()
         } else {
             Vec::new()
         };
@@ -1716,7 +2155,12 @@ impl Model {
         let jdim = enc.n();
         let (jd, jdata) = w.take("joiner.output_linear.weight")?;
         let vocab = jd.first().copied().unwrap_or(0);
-        if vocab == 0 || jd[1..].iter().product::<usize>() != jdim || shared + size == 0 || shared + n * size > vocab || vocab > dd[0] {
+        if vocab == 0
+            || jd[1..].iter().product::<usize>() != jdim
+            || shared + size == 0
+            || shared + n * size > vocab
+            || vocab > dd[0]
+        {
             return Err(SHAPE);
         }
         // int8 rows stay int8 (multiplied in f32: `QuantF`)
@@ -1735,17 +2179,34 @@ impl Model {
                 // Ukrainian; TZF6 Chinese: zh owns the Simplified-only characters, zh_tw the Traditional-only ones, so
                 // each code writes one script) only for the languages that own it
                 let mine: BTreeSet<char> = langs[k as usize].own.chars().collect();
-                let theirs: BTreeSet<char> = langs.iter().flat_map(|l| l.own.chars()).filter(|c| !mine.contains(c)).collect();
-                let first = if first_all || k == 0 { shared + size } else { shared };
+                let theirs: BTreeSet<char> = langs
+                    .iter()
+                    .flat_map(|l| l.own.chars())
+                    .filter(|c| !mine.contains(c))
+                    .collect();
+                let first = if first_all || k == 0 {
+                    shared + size
+                } else {
+                    shared
+                };
                 let mut ids: Vec<u32> = (0..first).collect();
                 if k != 0 {
                     ids.extend(shared + k * size..shared + (k + 1) * size);
                 }
                 if !theirs.is_empty() {
-                    ids.retain(|&i| !w.pieces.get(i as usize).is_some_and(|p| p.chars().any(|c| theirs.contains(&c))));
+                    ids.retain(|&i| {
+                        !w.pieces
+                            .get(i as usize)
+                            .is_some_and(|p| p.chars().any(|c| theirs.contains(&c)))
+                    });
                 }
                 let lw = match &jw {
-                    Ok(q) => Weight::I8(QuantF::new(ids.len(), jdim, |j, p| q.code(ids[j] as usize, p), |j| q.scale(ids[j] as usize, 0))),
+                    Ok(q) => Weight::I8(QuantF::new(
+                        ids.len(),
+                        jdim,
+                        |j, p| q.code(ids[j] as usize, p),
+                        |j| q.scale(ids[j] as usize, 0),
+                    )),
                     Err(jw) => {
                         let mut rows = Vec::with_capacity(ids.len() * jdim);
                         for &i in &ids {
@@ -1761,8 +2222,16 @@ impl Model {
         if out.iter().any(|(_, ids)| ids.first() != Some(&0)) {
             return Err(SHAPE); // the blank (0) is every language's first output
         }
-        let joiner = Joiner { enc, dec: w.linear("joiner.decoder_proj", true, Some(jdim), dec_dim)?, out };
-        let dur = if w.has("joiner.duration_linear.weight") { Some(w.linear("joiner.duration_linear", true, None, jdim)?) } else { None };
+        let joiner = Joiner {
+            enc,
+            dec: w.linear("joiner.decoder_proj", true, Some(jdim), dec_dim)?,
+            out,
+        };
+        let dur = if w.has("joiner.duration_linear.weight") {
+            Some(w.linear("joiner.duration_linear", true, None, jdim)?)
+        } else {
+            None
+        };
         if dur.as_ref().is_some_and(|d| d.n() < 2) {
             return Err(SHAPE);
         }
@@ -1773,11 +2242,18 @@ impl Model {
                 return Err(SHAPE);
             }
             let b1 = w.vec("decoder.lstm.bias_ih_l0", 4 * hidden)?;
-            let mut ih = w.linear_named("decoder.lstm.weight_ih_l0", None, Some(4 * hidden), dec_dim)?;
+            let mut ih =
+                w.linear_named("decoder.lstm.weight_ih_l0", None, Some(4 * hidden), dec_dim)?;
             ih.b = Some(b1.iter().zip(&b2).map(|(a, b)| a + b).collect());
             let hh = w.linear_named("decoder.lstm.weight_hh_l0", None, Some(4 * hidden), hidden)?;
             let proj = w.linear_named("decoder.lstm_proj.weight", None, Some(dec_dim), hidden)?;
-            Some(Lstm { ih, hh, proj, gate: w.scalar("decoder.lstm_gate_m.g")?, hidden })
+            Some(Lstm {
+                ih,
+                hh,
+                proj,
+                gate: w.scalar("decoder.lstm_gate_m.g")?,
+                hidden,
+            })
         } else {
             None
         };
@@ -1810,7 +2286,13 @@ impl Model {
     }
 
     /// Stacks + output combination: x (t x dim0) at 50 Hz -> (ceil(t / 2) x 512) at 25 Hz.
-    fn encode(&self, x: Vec<f32>, t: usize, mut states: Option<&mut [Vec<LayerState>]>, masked: &[bool]) -> (Vec<f32>, usize) {
+    fn encode(
+        &self,
+        x: Vec<f32>,
+        t: usize,
+        mut states: Option<&mut [Vec<LayerState>]>,
+        masked: &[bool],
+    ) -> (Vec<f32>, usize) {
         let mut outs: Vec<Vec<f32>> = Vec::new();
         let mut cur = x;
         let mut cd = self.stacks[0].dim;
@@ -1846,7 +2328,8 @@ impl Model {
             let mut o = 0;
             for &(s, a, b) in &pieces {
                 let sd = self.stacks[s].dim;
-                full[i * od + o..i * od + o + b - a].copy_from_slice(&outs[s][i * sd + a..i * sd + b]);
+                full[i * od + o..i * od + o + b - a]
+                    .copy_from_slice(&outs[s][i * sd + a..i * sd + b]);
                 o += b - a;
             }
         }
@@ -1904,7 +2387,12 @@ impl Model {
             let mut last_h1s = vec![0.0f32; n * d];
             for (b, (dec, &id)) in decs.iter_mut().zip(ids).enumerate() {
                 dec.ctx.push(id);
-                self.decoder_conv2_pre(&dec.ctx, c2, &mut dws[b * d..(b + 1) * d], &mut last_h1s[b * d..(b + 1) * d]);
+                self.decoder_conv2_pre(
+                    &dec.ctx,
+                    c2,
+                    &mut dws[b * d..(b + 1) * d],
+                    &mut last_h1s[b * d..(b + 1) * d],
+                );
             }
             let vg = c2.lin_in.apply(&dws, n);
             let half = d / 2;
@@ -1949,7 +2437,8 @@ impl Model {
                 Vec::new()
             } else {
                 let mut x = Vec::with_capacity(new.len() * d);
-                new.iter().for_each(|&id| x.extend_from_slice(&self.dec_emb.row(id)));
+                new.iter()
+                    .for_each(|&id| x.extend_from_slice(&self.dec_emb.row(id)));
                 l.ih.apply(&x, new.len())
             };
             let mut g = Vec::with_capacity(n * 4 * hn);
@@ -1967,13 +2456,21 @@ impl Model {
             for (b, dec) in decs.iter_mut().enumerate() {
                 let g = &g[b * 4 * hn..(b + 1) * 4 * hn];
                 let (c, h) = (&mut dec.c, &mut dec.h);
-                crate::kernels::vector(#[inline(always)] || {
-                    for j in 0..hn {
-                        let (i, f, gg, o) = (sigmoid(g[j]), sigmoid(g[hn + j]), tanh(g[2 * hn + j]), sigmoid(g[3 * hn + j]));
-                        c[j] = f * c[j] + i * gg;
-                        h[j] = o * tanh(c[j]);
-                    }
-                });
+                crate::kernels::vector(
+                    #[inline(always)]
+                    || {
+                        for j in 0..hn {
+                            let (i, f, gg, o) = (
+                                sigmoid(g[j]),
+                                sigmoid(g[hn + j]),
+                                tanh(g[2 * hn + j]),
+                                sigmoid(g[3 * hn + j]),
+                            );
+                            c[j] = f * c[j] + i * gg;
+                            h[j] = o * tanh(c[j]);
+                        }
+                    },
+                );
             }
             let mut hs = Vec::with_capacity(n * hn);
             decs.iter().for_each(|dec| hs.extend_from_slice(&dec.h));
@@ -2002,7 +2499,15 @@ impl Model {
             let at = h.len();
             h.resize(at + jd, 0.0);
             let (hr, e) = (&mut h[at..], &ep[i * jd..(i + 1) * jd]);
-            crate::kernels::vector(#[inline(always)] || hr.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
+            crate::kernels::vector(
+                #[inline(always)]
+                || {
+                    hr.iter_mut()
+                        .zip(e)
+                        .zip(&dec.out)
+                        .for_each(|((v, e), o)| *v = tanh(e + o))
+                },
+            );
         }
         h
     }
@@ -2024,7 +2529,6 @@ impl Model {
         }
     }
 
-
     /// Computes the first grouped conv + depthwise conv2 stage of `decoder_y` for one context,
     /// writing `dw[..d]` and `last_h1[..d]`.
     fn decoder_conv2_pre(&self, ctx: &[u32], c2: &DecConv2, dw: &mut [f32], last_h1: &mut [f32]) {
@@ -2034,12 +2538,19 @@ impl Model {
         let k1 = c + 1 - k2;
         let mut rows = vec![0.0f32; c * d];
         for (idx, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
-            self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
+            self.dec_emb
+                .row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
         }
         let mut h1 = vec![0.0f32; k2 * d];
         if d % 4 == 0 {
             for t in 0..k2 {
-                crate::kernels::dec_conv_g4(&self.dec_conv, &rows[t * d..(t + k1) * d], d, k1, &mut h1[t * d..(t + 1) * d]);
+                crate::kernels::dec_conv_g4(
+                    &self.dec_conv,
+                    &rows[t * d..(t + k1) * d],
+                    d,
+                    k1,
+                    &mut h1[t * d..(t + 1) * d],
+                );
             }
         } else {
             for t in 0..k2 {
@@ -2049,7 +2560,8 @@ impl Model {
                     let mut a = 0.0;
                     for i in 0..4 {
                         for k in 0..k1 {
-                            a += self.dec_conv[(o * 4 + i) * k1 + k] * rows[(t + k) * d + g * 4 + i];
+                            a +=
+                                self.dec_conv[(o * 4 + i) * k1 + k] * rows[(t + k) * d + g * 4 + i];
                         }
                     }
                     h1_t[o] = a.max(0.0);
@@ -2089,7 +2601,8 @@ impl Model {
         }
         let mut rows = vec![0.0f32; c * d];
         for (idx, &tok) in ctx[ctx.len() - c..].iter().enumerate() {
-            self.dec_emb.row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
+            self.dec_emb
+                .row_into(tok, &mut rows[idx * d..(idx + 1) * d]);
         }
         let mut y = vec![0.0; d];
         if d % 4 == 0 {
@@ -2110,7 +2623,14 @@ impl Model {
     }
 
     /// Greedy RNN-T over encoder frames, continuing from `dec`.
-    fn greedy(&self, enc: &[f32], t: usize, lang: usize, dec: &mut Decoding, frame0: u32) -> Vec<Token> {
+    fn greedy(
+        &self,
+        enc: &[f32],
+        t: usize,
+        lang: usize,
+        dec: &mut Decoding,
+        frame0: u32,
+    ) -> Vec<Token> {
         self.ensure_lang(dec, lang);
         if let Some(dur) = &self.dur {
             return self.greedy_tdt(dur, enc, t, lang, dec, frame0);
@@ -2124,15 +2644,30 @@ impl Model {
             // up to max_symbols() tokens per 40 ms frame (fast speech needs more than one)
             for _ in 0..max_symbols() {
                 let e = &ep[i * jd..(i + 1) * jd];
-                crate::kernels::vector(#[inline(always)] || h.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
+                crate::kernels::vector(
+                    #[inline(always)]
+                    || {
+                        h.iter_mut()
+                            .zip(e)
+                            .zip(&dec.out)
+                            .for_each(|((v, e), o)| *v = tanh(e + o))
+                    },
+                );
                 let logit = out.apply(&h, 1);
-                let (best, &m) = logit.iter().enumerate().fold((0, &f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
+                let (best, &m) = logit
+                    .iter()
+                    .enumerate()
+                    .fold((0, &f32::MIN), |a, b| if b.1 > a.1 { b } else { a });
                 let id = ids[best];
                 if id == 0 {
                     break;
                 }
                 let lse = crate::kernels::log_sum_exp(&logit, m);
-                toks.push(Token { id, frame: frame0 + i as u32, logp: m - lse });
+                toks.push(Token {
+                    id,
+                    frame: frame0 + i as u32,
+                    logp: m - lse,
+                });
                 self.advance(dec, id);
             }
         }
@@ -2140,13 +2675,23 @@ impl Model {
     }
 
     /// Build a per-language context biasing graph from raw prioritized text sources `(text, weight)`.
-    pub fn build_context(&self, lang: usize, sources: &[(&str, f32)], score: f32) -> Option<crate::context::ContextGraph> {
+    pub fn build_context(
+        &self,
+        lang: usize,
+        sources: &[(&str, f32)],
+        score: f32,
+    ) -> Option<crate::context::ContextGraph> {
         let (_, ids) = self.joiner.out.get(lang)?;
         crate::context::ContextGraph::from_sources(&self.pieces, ids, sources, score)
     }
 
     /// Build a per-language context biasing graph from explicit hotword phrases.
-    pub fn build_context_phrases(&self, lang: usize, phrases: &[&str], score: f32) -> Option<crate::context::ContextGraph> {
+    pub fn build_context_phrases(
+        &self,
+        lang: usize,
+        phrases: &[&str],
+        score: f32,
+    ) -> Option<crate::context::ContextGraph> {
         let (_, ids) = self.joiner.out.get(lang)?;
         crate::context::ContextGraph::from_phrases(&self.pieces, ids, phrases, score)
     }
@@ -2191,7 +2736,10 @@ impl Model {
                         }
                     }
                     if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
-                        let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                        let pos = cand
+                            .iter()
+                            .position(|c| score.total_cmp(&c.0).is_gt())
+                            .unwrap_or(cand.len());
                         cand.insert(pos, (score, hi, k, v - lse));
                         if cand.len() > beam {
                             cand.pop();
@@ -2209,10 +2757,17 @@ impl Model {
                     if let Some(cg) = ctx {
                         hy.ctx = cg.step(hy.ctx, id).0;
                     }
-                    hy.toks.push(Token { id, frame: frame0 + i as u32, logp: lp });
+                    hy.toks.push(Token {
+                        id,
+                        frame: frame0 + i as u32,
+                        logp: lp,
+                    });
                     hy.pending = true;
                 }
-                if let Some(o) = next.iter_mut().find(|o| o.toks.len() == hy.toks.len() && o.toks.iter().zip(&hy.toks).all(|(a, b)| a.id == b.id)) {
+                if let Some(o) = next.iter_mut().find(|o| {
+                    o.toks.len() == hy.toks.len()
+                        && o.toks.iter().zip(&hy.toks).all(|(a, b)| a.id == b.id)
+                }) {
                     let (a, b) = (o.logp.max(hy.logp), o.logp.min(hy.logp));
                     o.logp = a + (1.0 + exp(b - a)).ln();
                 } else {
@@ -2220,8 +2775,19 @@ impl Model {
                 }
             }
             pend.clear();
-            pend.extend(next.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
-            let mut decs: Vec<&mut Decoding> = next.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; &mut h.dec }).collect();
+            pend.extend(
+                next.iter()
+                    .filter(|h| h.pending)
+                    .map(|h| h.toks.last().unwrap().id),
+            );
+            let mut decs: Vec<&mut Decoding> = next
+                .iter_mut()
+                .filter(|h| h.pending)
+                .map(|h| {
+                    h.pending = false;
+                    &mut h.dec
+                })
+                .collect();
             self.advance_batch(&mut decs, &pend, &mut ihc);
             *hyps = next;
         }
@@ -2245,7 +2811,9 @@ impl Model {
             dst.clear();
             dst.extend(v.iter().map(|x| x - lse));
         };
-        let same = |a: &Hyp, b: &Hyp| a.toks.len() == b.toks.len() && a.toks.iter().zip(&b.toks).all(|(x, y)| x.id == y.id);
+        let same = |a: &Hyp, b: &Hyp| {
+            a.toks.len() == b.toks.len() && a.toks.iter().zip(&b.toks).all(|(x, y)| x.id == y.id)
+        };
         // merge `hy` into `list` (log-add on equal text)
         let push = |list: &mut Vec<Hyp>, hy: Hyp| {
             if let Some(o) = list.iter_mut().find(|o| same(o, &hy)) {
@@ -2283,15 +2851,28 @@ impl Model {
                     cur.swap(j, best);
                 }
                 cur.truncate(keep);
-                {  // decoder step for the survivors only, as one batch
+                {
+                    // decoder step for the survivors only, as one batch
                     pend.clear();
-                    pend.extend(cur.iter().filter(|h| h.pending).map(|h| h.toks.last().unwrap().id));
-                    let mut decs: Vec<&mut Decoding> = cur.iter_mut().filter(|h| h.pending).map(|h| { h.pending = false; &mut h.dec }).collect();
+                    pend.extend(
+                        cur.iter()
+                            .filter(|h| h.pending)
+                            .map(|h| h.toks.last().unwrap().id),
+                    );
+                    let mut decs: Vec<&mut Decoding> = cur
+                        .iter_mut()
+                        .filter(|h| h.pending)
+                        .map(|h| {
+                            h.pending = false;
+                            &mut h.dec
+                        })
+                        .collect();
                     self.advance_batch(&mut decs, &pend, &mut ihc);
                 }
                 let mut stay: Vec<Hyp> = Vec::new(); // zero-duration tokens: same frame, next round
                 let nh = cur.len();
-                let hrows = self.joint_rows(&ep, i, &cur.iter().map(|h| &h.dec).collect::<Vec<_>>());
+                let hrows =
+                    self.joint_rows(&ep, i, &cur.iter().map(|h| &h.dec).collect::<Vec<_>>());
                 let lgall = out.apply(&hrows, nh);
                 let ldall = dur.apply(&hrows, nh);
                 let (vn, dn) = (lgall.len() / nh, ldall.len() / nh);
@@ -2304,12 +2885,19 @@ impl Model {
                     for (idx, &val) in lt.iter().enumerate() {
                         let biased = if let Some(cg) = ctx {
                             let id = ids[idx];
-                            if id != 0 { val + cg.delta(hy.ctx, id) } else { val }
+                            if id != 0 {
+                                val + cg.delta(hy.ctx, id)
+                            } else {
+                                val
+                            }
                         } else {
                             val
                         };
                         if top.len() < kk || biased > top.last().unwrap().0 {
-                            let pos = top.iter().position(|&(v, _)| biased > v).unwrap_or(top.len());
+                            let pos = top
+                                .iter()
+                                .position(|&(v, _)| biased > v)
+                                .unwrap_or(top.len());
                             top.insert(pos, (biased, idx));
                             if top.len() > kk {
                                 top.pop();
@@ -2323,8 +2911,12 @@ impl Model {
                                 continue;
                             }
                             let score = hy.logp + biased + l;
-                            if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt() {
-                                let pos = cand.iter().position(|c| score.total_cmp(&c.0).is_gt()).unwrap_or(cand.len());
+                            if cand.len() < beam || score.total_cmp(&cand.last().unwrap().0).is_gt()
+                            {
+                                let pos = cand
+                                    .iter()
+                                    .position(|c| score.total_cmp(&c.0).is_gt())
+                                    .unwrap_or(cand.len());
                                 cand.insert(pos, (score, k, d));
                                 if cand.len() > beam {
                                     cand.pop();
@@ -2340,7 +2932,11 @@ impl Model {
                             if let Some(cg) = ctx {
                                 nh.ctx = cg.step(nh.ctx, id).0;
                             }
-                            nh.toks.push(Token { id, frame: i as u32, logp: lt[k] });
+                            nh.toks.push(Token {
+                                id,
+                                frame: i as u32,
+                                logp: lt[k],
+                            });
                             nh.pending = true;
                         }
                         if d == 0 {
@@ -2354,13 +2950,18 @@ impl Model {
                 }
                 cur = stay;
             }
-            for mut hy in cur {  // still on this frame after TDT_MAX_SYM zero-duration rounds: forced on by one frame
+            for mut hy in cur {
+                // still on this frame after TDT_MAX_SYM zero-duration rounds: forced on by one frame
                 if hy.pending {
                     let id = hy.toks.last().map(|x| x.id).unwrap_or(0);
                     self.advance(&mut hy.dec, id);
                     hy.pending = false;
                 }
-                if i + 1 >= t { push(&mut done, hy) } else { push(&mut buckets[i + 1], hy) }
+                if i + 1 >= t {
+                    push(&mut done, hy)
+                } else {
+                    push(&mut buckets[i + 1], hy)
+                }
             }
         }
         if let Some(cg) = ctx {
@@ -2372,27 +2973,54 @@ impl Model {
     }
 
     fn start_beam(&self, lang: usize) -> Vec<Hyp> {
-        vec![Hyp { dec: Decoding::new(self, lang), logp: 0.0, toks: Vec::new(), pending: false, ctx: 0 }]
+        vec![Hyp {
+            dec: Decoding::new(self, lang),
+            logp: 0.0,
+            toks: Vec::new(),
+            pending: false,
+            ctx: 0,
+        }]
     }
 
     fn best(hyps: &[Hyp]) -> Vec<Token> {
-        hyps.iter().max_by(|a, b| a.logp.total_cmp(&b.logp)).map(|h| h.toks.clone()).unwrap_or_default()
+        hyps.iter()
+            .max_by(|a, b| a.logp.total_cmp(&b.logp))
+            .map(|h| h.toks.clone())
+            .unwrap_or_default()
     }
 
     /// TDT greedy (tdt_decode.py): after a token or blank the frame pointer moves on by the predicted duration (a blank
     /// by at least 1; after TDT_MAX_SYM zero-duration tokens in a row by 1). A jump past this chunk's last frame is
     /// carried into the next chunk (`dec.skip`).
-    fn greedy_tdt(&self, dur: &Linear, enc: &[f32], t: usize, lang: usize, dec: &mut Decoding, frame0: u32) -> Vec<Token> {
+    fn greedy_tdt(
+        &self,
+        dur: &Linear,
+        enc: &[f32],
+        t: usize,
+        lang: usize,
+        dec: &mut Decoding,
+        frame0: u32,
+    ) -> Vec<Token> {
         let ep = self.joiner.enc.apply(enc, t);
         let jd = self.joiner.enc.n();
         let (out, ids) = &self.joiner.out[lang];
         let mut toks = Vec::new();
         let mut h = vec![0.0; jd];
-        let argmax = |v: &[f32], from: usize| (from..v.len()).fold(from, |a, j| if v[j] > v[a] { j } else { a });
+        let argmax = |v: &[f32], from: usize| {
+            (from..v.len()).fold(from, |a, j| if v[j] > v[a] { j } else { a })
+        };
         let mut i = dec.skip;
         while i < t {
             let e = &ep[i * jd..(i + 1) * jd];
-            crate::kernels::vector(#[inline(always)] || h.iter_mut().zip(e).zip(&dec.out).for_each(|((v, e), o)| *v = tanh(e + o)));
+            crate::kernels::vector(
+                #[inline(always)]
+                || {
+                    h.iter_mut()
+                        .zip(e)
+                        .zip(&dec.out)
+                        .for_each(|((v, e), o)| *v = tanh(e + o))
+                },
+            );
             let logit = out.apply(&h, 1);
             let dl = dur.apply(&h, 1);
             let best = argmax(&logit, 0);
@@ -2405,7 +3033,11 @@ impl Model {
                 d = argmax(&dl, 0);
                 let m = logit[best];
                 let lse = crate::kernels::log_sum_exp(&logit, m);
-                toks.push(Token { id, frame: frame0 + i as u32, logp: m - lse });
+                toks.push(Token {
+                    id,
+                    frame: frame0 + i as u32,
+                    logp: m - lse,
+                });
                 self.advance(dec, id);
                 dec.run = if d == 0 { dec.run + 1 } else { 0 };
                 if dec.run >= TDT_MAX_SYM {
@@ -2419,13 +3051,19 @@ impl Model {
         toks
     }
 
-
     /// Second pass: full-context transcription of a finished segment (16 kHz); beam > 1: beam search of that width
     /// (RNN-T: modified_beam_search; TDT: over tokens and durations), else greedy. `serial_dec`: the search runs on
     /// this thread alone (the encoder still on all): its steps are small, and the other threads sleep through it
     /// instead of spinning between them (live re-decodes on a phone: ~10% fewer cycles, words ~7 ms later). The same
     /// results either way.
-    pub fn full(&self, audio: &[f32], lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
+    pub fn full(
+        &self,
+        audio: &[f32],
+        lang: usize,
+        beam: usize,
+        serial_dec: bool,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) -> Vec<Token> {
         match self.encode_audio(audio, lang) {
             Some((enc, te)) => self.search(&enc, te, lang, beam, serial_dec, ctx),
             None => Vec::new(),
@@ -2443,7 +3081,15 @@ impl Model {
     }
 
     /// The decoding of an encoder output (`te` frames): beam search, or greedy for `beam` 1.
-    pub fn search(&self, enc: &[f32], te: usize, lang: usize, beam: usize, serial_dec: bool, ctx: Option<&crate::context::ContextGraph>) -> Vec<Token> {
+    pub fn search(
+        &self,
+        enc: &[f32],
+        te: usize,
+        lang: usize,
+        beam: usize,
+        serial_dec: bool,
+        ctx: Option<&crate::context::ContextGraph>,
+    ) -> Vec<Token> {
         let search = || {
             if beam > 1 {
                 if let Some(dur) = &self.dur {
@@ -2453,7 +3099,11 @@ impl Model {
                     // probability is on words. Greedy is cheap next to the beam: its text stays if the beam lost most.
                     let mut dec = Decoding::new(self, lang);
                     let greedy = self.greedy_tdt(dur, enc, te, lang, &mut dec, 0);
-                    return if lost_text(&best, &greedy) { greedy } else { best };
+                    return if lost_text(&best, &greedy) {
+                        greedy
+                    } else {
+                        best
+                    };
                 }
                 let mut hyps = self.start_beam(lang);
                 self.beam_rnnt(enc, te, lang, &mut hyps, 0, beam, ctx);
@@ -2472,7 +3122,11 @@ impl Model {
             let mut dec = Decoding::new(self, lang);
             self.greedy(enc, te, lang, &mut dec, 0)
         };
-        if serial_dec { crate::par::serial(search) } else { search() }
+        if serial_dec {
+            crate::par::serial(search)
+        } else {
+            search()
+        }
     }
 
     /// Second pass + P(the speaker has finished) from the end-of-turn head (None if the file has no head): the last
@@ -2490,7 +3144,10 @@ impl Model {
         if te == 0 {
             return (Vec::new(), None);
         }
-        let d = self.zap.as_ref().map_or_else(|| self.stacks.iter().map(|s| s.dim).max().unwrap_or(0), |z| z.enc_dim);
+        let d = self.zap.as_ref().map_or_else(
+            || self.stacks.iter().map(|s| s.dim).max().unwrap_or(0),
+            |z| z.enc_dim,
+        );
         if d == 0 || enc.len() < te * d {
             return (Vec::new(), None);
         }
@@ -2505,7 +3162,8 @@ impl Model {
             let mut ctx = start_context(self.context);
             ctx.extend(&ids);
             let mut y = self.decoder_y(&ctx);
-            if let Some(l) = &self.lstm {  // hybrid decoder: + the LSTM output after [blank] + the text (eou_head.py)
+            if let Some(l) = &self.lstm {
+                // hybrid decoder: + the LSTM output after [blank] + the text (eou_head.py)
                 let (mut hs, mut cs) = (vec![0.0; l.hidden], vec![0.0; l.hidden]);
                 for &i in [0].iter().chain(&ids) {
                     l.step(&self.dec_emb.row(i), &mut hs, &mut cs);
@@ -2525,7 +3183,6 @@ impl Model {
     pub fn stream(&self, lang: usize) -> Stream<'_> {
         Stream::new(self, lang)
     }
-
 }
 
 /// Whether a beam search wrote less than half the tokens greedy did.
@@ -2550,11 +3207,20 @@ impl Decoding {
         let ctx = start_context(m.context);
         let n = m.lstm.as_ref().map_or(0, |l| l.hidden);
         let (mut h, mut c) = (vec![0.0; n], vec![0.0; n]);
-        if let Some(l) = &m.lstm {  // training runs the LSTM over [blank] + labels: the start state has seen blank
+        if let Some(l) = &m.lstm {
+            // training runs the LSTM over [blank] + labels: the start state has seen blank
             l.step(&m.dec_emb.row(0), &mut h, &mut c);
         }
         let out = m.decoder_out(&ctx, &h, lang);
-        Decoding { ctx, out, h, c, lang, skip: 0, run: 0 }
+        Decoding {
+            ctx,
+            out,
+            h,
+            c,
+            lang,
+            skip: 0,
+            run: 0,
+        }
     }
 }
 
@@ -2632,9 +3298,15 @@ impl<'m> Stream<'m> {
     pub fn accept(&mut self, x: &[f32]) -> Vec<Token> {
         self.audio.extend_from_slice(x);
         let n = self.audio0 + self.audio.len();
-        let ready = if self.finished { Fbank::num_frames(n) } else { Fbank::num_ready(n) };
+        let ready = if self.finished {
+            Fbank::num_frames(n)
+        } else {
+            Fbank::num_ready(n)
+        };
         if ready > self.nfeat {
-            let f = self.fb.frames_at(&self.audio, self.audio0, self.nfeat, ready);
+            let f = self
+                .fb
+                .frames_at(&self.audio, self.audio0, self.nfeat, ready);
             self.feats.extend_from_slice(&f);
             self.nfeat = ready;
         }
@@ -2680,7 +3352,8 @@ impl<'m> Stream<'m> {
                 self.zap_feats.extend_from_slice(&feats[..win * BINS]);
             } else {
                 let tail_start = (win - step) * BINS;
-                self.zap_feats.extend_from_slice(&feats[tail_start..win * BINS]);
+                self.zap_feats
+                    .extend_from_slice(&feats[tail_start..win * BINS]);
                 let cur_f = self.zap_feats.len() / BINS;
                 if cur_f > max_f {
                     self.zap_feats.drain(..(cur_f - max_f) * BINS);
@@ -2731,13 +3404,21 @@ fn vad_thresholds(text: &BTreeMap<String, String>) -> R<(f32, f32)> {
         match text.get(k) {
             Some(s) => {
                 let v: f32 = s.parse().map_err(|_| SETTING)?;
-                if v.is_finite() && (0.0..=1.0).contains(&v) { Ok(Some(v)) } else { Err(SETTING) }
+                if v.is_finite() && (0.0..=1.0).contains(&v) {
+                    Ok(Some(v))
+                } else {
+                    Err(SETTING)
+                }
             }
             None => Ok(None),
         }
     };
     let vad_on = parse_prob("vad_on")?.unwrap_or(0.5);
-    let vad_off = parse_prob("vad_off")?.unwrap_or(if text.contains_key("vad_on") { vad_on * 0.7 } else { 0.35 });
+    let vad_off = parse_prob("vad_off")?.unwrap_or(if text.contains_key("vad_on") {
+        vad_on * 0.7
+    } else {
+        0.35
+    });
     if vad_off > vad_on {
         return Err(SETTING);
     }
@@ -2765,7 +3446,15 @@ mod tests {
 
     #[test]
     fn beam_that_lost_most_text() {
-        let toks = |n: u32| (0..n).map(|id| Token { id, frame: id, logp: 0.0 }).collect::<Vec<_>>();
+        let toks = |n: u32| {
+            (0..n)
+                .map(|id| Token {
+                    id,
+                    frame: id,
+                    logp: 0.0,
+                })
+                .collect::<Vec<_>>()
+        };
         let lost = |beam, greedy| lost_text(&toks(beam), &toks(greedy));
         assert!(lost(0, 1)); // nothing where greedy wrote a word
         assert!(lost(1, 8)); // a lone quote mark for a sentence
@@ -2777,9 +3466,18 @@ mod tests {
     #[test]
     fn vad_thresholds_parse() {
         assert_eq!(vad_thresholds(&map(&[])), Ok((0.5, 0.35)));
-        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.10"), ("vad_off", "0.06")])), Ok((0.10, 0.06)));
-        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.20")])), Ok((0.20, 0.14)));
-        assert_eq!(vad_thresholds(&map(&[("vad_on", "0.0"), ("vad_off", "0.0")])), Ok((0.0, 0.0)));
+        assert_eq!(
+            vad_thresholds(&map(&[("vad_on", "0.10"), ("vad_off", "0.06")])),
+            Ok((0.10, 0.06))
+        );
+        assert_eq!(
+            vad_thresholds(&map(&[("vad_on", "0.20")])),
+            Ok((0.20, 0.14))
+        );
+        assert_eq!(
+            vad_thresholds(&map(&[("vad_on", "0.0"), ("vad_off", "0.0")])),
+            Ok((0.0, 0.0))
+        );
         assert!(vad_thresholds(&map(&[("vad_on", "0.10"), ("vad_off", "0.20")])).is_err());
         assert!(vad_thresholds(&map(&[("vad_on", "-0.1")])).is_err());
         assert!(vad_thresholds(&map(&[("vad_on", "1.5")])).is_err());
@@ -2840,7 +3538,11 @@ mod tests {
         assert_eq!(out, vec![0.0, 0.0, 9.0]);
         assert_eq!(f32_emb.row(0), vec![1.0, 2.0]);
 
-        let i8_emb = Emb::I8 { q: vec![2, -4, 6, 8], s: vec![0.5, 1.0], d: 2 };
+        let i8_emb = Emb::I8 {
+            q: vec![2, -4, 6, 8],
+            s: vec![0.5, 1.0],
+            d: 2,
+        };
         let mut out = vec![7.0, 7.0];
         i8_emb.row_into(NO_TOKEN, &mut out);
         assert_eq!(out, vec![0.0, 0.0]);

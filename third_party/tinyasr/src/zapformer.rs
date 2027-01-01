@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 
 #[cfg(not(feature = "std"))]
 use crate::compat::{F32Ext, F64Ext};
-use crate::kernels::{Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid, sigmoid_inplace};
+use crate::kernels::{
+    Linear, Packed, Quant, QuantF, Weight, exp, gemm, gemm_attn_qk, gemm_attn_wv, ln, map, sigmoid,
+    sigmoid_inplace,
+};
 use crate::model::{Data, R, SHAPE, Tensors};
 use crate::pool::{any, copy, give, zeros};
 
@@ -23,18 +26,26 @@ fn softplus(x: f32) -> f32 {
 
 /// Swash(x) = 0.25 * softplus(4*x - 1.0) - 0.08 * x - 0.07831542175, in place.
 fn swash(x: &mut [f32]) {
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     let x = {
         let n = x.len() / 4 * 4;
         crate::kernels::swash4(&mut x[..n]);
         &mut x[n..]
     };
-    map(x, |v| 0.25 * softplus(4.0 * v - 1.0) - 0.08 * v - 0.078_315_42);
+    map(x, |v| {
+        0.25 * softplus(4.0 * v - 1.0) - 0.08 * v - 0.078_315_42
+    });
 }
 
 /// SiLU(x) = x * sigmoid(x), in place.
 fn silu(x: &mut [f32]) {
-    #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
+    #[cfg(any(
+        target_arch = "aarch64",
+        all(target_arch = "wasm32", target_feature = "simd128")
+    ))]
     let x = {
         let n = x.len() / 4 * 4;
         crate::kernels::silu4(&mut x[..n]);
@@ -62,44 +73,59 @@ fn transpose_2d(x: &[f32], rows: usize, cols: usize) -> Vec<f32> {
 
 /// Depthwise tap accumulation: `a[c] = bias[c] + sum_k w_k[c] * x_k[c]`, register-blocked in chunks of 64/16 channels.
 #[inline(always)]
-fn taps<'a>(a: &mut [f32], b: Option<&[f32]>, it: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone) {
+fn taps<'a>(
+    a: &mut [f32],
+    b: Option<&[f32]>,
+    it: impl Iterator<Item = (&'a [f32], &'a [f32])> + Clone,
+) {
     #[inline(always)]
-    fn block<'a, const B: usize>(out: &mut [f32], init: Option<&[f32]>, c0: usize, it: impl Iterator<Item = (&'a [f32], &'a [f32])>) {
+    fn block<'a, const B: usize>(
+        out: &mut [f32],
+        init: Option<&[f32]>,
+        c0: usize,
+        it: impl Iterator<Item = (&'a [f32], &'a [f32])>,
+    ) {
         let mut acc: [f32; B] = match init {
             Some(bias) => bias[c0..c0 + B].try_into().unwrap(),
             None => [0.0; B],
         };
         for (w, x) in it {
-            let (w, x): (&[f32; B], &[f32; B]) = (w[c0..c0 + B].try_into().unwrap(), x[c0..c0 + B].try_into().unwrap());
+            let (w, x): (&[f32; B], &[f32; B]) = (
+                w[c0..c0 + B].try_into().unwrap(),
+                x[c0..c0 + B].try_into().unwrap(),
+            );
             for l in 0..B {
                 acc[l] += w[l] * x[l];
             }
         }
         out[c0..c0 + B].copy_from_slice(&acc);
     }
-    crate::kernels::vector(#[inline(always)] || {
-        let d = a.len();
-        let mut c0 = 0;
-        while c0 + 64 <= d {
-            block::<64>(a, b, c0, it.clone());
-            c0 += 64;
-        }
-        while c0 + 16 <= d {
-            block::<16>(a, b, c0, it.clone());
-            c0 += 16;
-        }
-        if c0 < d {
-            match b {
-                Some(bias) => a[c0..].copy_from_slice(&bias[c0..]),
-                None => a[c0..].fill(0.0),
+    crate::kernels::vector(
+        #[inline(always)]
+        || {
+            let d = a.len();
+            let mut c0 = 0;
+            while c0 + 64 <= d {
+                block::<64>(a, b, c0, it.clone());
+                c0 += 64;
             }
-            for (w, x) in it {
-                for ((o, &wi), &xi) in a[c0..].iter_mut().zip(&w[c0..]).zip(&x[c0..]) {
-                    *o += wi * xi;
+            while c0 + 16 <= d {
+                block::<16>(a, b, c0, it.clone());
+                c0 += 16;
+            }
+            if c0 < d {
+                match b {
+                    Some(bias) => a[c0..].copy_from_slice(&bias[c0..]),
+                    None => a[c0..].fill(0.0),
+                }
+                for (w, x) in it {
+                    for ((o, &wi), &xi) in a[c0..].iter_mut().zip(&w[c0..]).zip(&x[c0..]) {
+                        *o += wi * xi;
+                    }
                 }
             }
-        }
-    });
+        },
+    );
 }
 
 // ---------------------------------------------------------------------------------------------- norms
@@ -116,7 +142,10 @@ impl RmsNorm {
         if !scale.is_finite() || !eps.is_finite() {
             return Err(SHAPE);
         }
-        Ok(Self { scale, eps2: (eps * eps).max(1e-12) })
+        Ok(Self {
+            scale,
+            eps2: (eps * eps).max(1e-12),
+        })
     }
 
     fn apply(&self, x: &mut [f32], d: usize) {
@@ -144,12 +173,21 @@ impl CausalSeqNorm {
         let offset = w.scalar(&crate::compat::cat2(k, ".offset"))?;
         let ballast_rms = w.scalar(&crate::compat::cat2(k, ".ballast_rms"))?;
         let bf_raw = w.scalar(&crate::compat::cat2(k, ".ballast_frames"))?;
-        if !scale.is_finite() || !offset.is_finite() || !ballast_rms.is_finite() || !bf_raw.is_finite() {
+        if !scale.is_finite()
+            || !offset.is_finite()
+            || !ballast_rms.is_finite()
+            || !bf_raw.is_finite()
+        {
             return Err(SHAPE);
         }
         let ballast_frames = 100.0 * bf_raw.abs();
         let ballast_sum = ballast_frames * ballast_rms * ballast_rms;
-        Ok(Self { scale, offset, ballast_frames, ballast_sum })
+        Ok(Self {
+            scale,
+            offset,
+            ballast_frames,
+            ballast_sum,
+        })
     }
 
     fn apply(&self, x: &mut [f32], d: usize) {
@@ -197,32 +235,41 @@ fn conv3_swash<const CIN: usize>(
     let tb = ((1 << 18) / (fo * 9 * cin)).max(1);
     let n = lin.n();
     let mut y = zeros((to + 2 * pad) * fo * n);
-    crate::par::chunks_mut(&mut y[pad * fo * n..(pad + to) * fo * n], tb * fo * n, to * fo * 9 * cin * n, |blk, yo| {
-        let (i0, nb) = (blk * tb, yo.len() / (fo * n));
-        let mut col = zeros(nb * fo * 9 * cin);
-        for i in i0..i0 + nb {
-            for j in 0..fo {
-                let row = &mut col[((i - i0) * fo + j) * 9 * cin..((i - i0) * fo + j + 1) * 9 * cin];
-                for a in 0..3 {
-                    for b in 0..3 {
-                        let (tt, ff) = (i * st + a, (j * sf + b) as isize - pf as isize);
-                        let d: &mut [f32; CIN] = (&mut row[(a * 3 + b) * cin..(a * 3 + b + 1) * cin]).try_into().unwrap();
-                        *d = if ff >= 0 && (ff as usize) < f {
-                            let s0 = (tt * f + ff as usize) * cin;
-                            x[s0..s0 + cin].try_into().unwrap()
-                        } else {
-                            [0.0; CIN]
-                        };
+    crate::par::chunks_mut(
+        &mut y[pad * fo * n..(pad + to) * fo * n],
+        tb * fo * n,
+        to * fo * 9 * cin * n,
+        |blk, yo| {
+            let (i0, nb) = (blk * tb, yo.len() / (fo * n));
+            let mut col = zeros(nb * fo * 9 * cin);
+            for i in i0..i0 + nb {
+                for j in 0..fo {
+                    let row =
+                        &mut col[((i - i0) * fo + j) * 9 * cin..((i - i0) * fo + j + 1) * 9 * cin];
+                    for a in 0..3 {
+                        for b in 0..3 {
+                            let (tt, ff) = (i * st + a, (j * sf + b) as isize - pf as isize);
+                            let d: &mut [f32; CIN] = (&mut row
+                                [(a * 3 + b) * cin..(a * 3 + b + 1) * cin])
+                                .try_into()
+                                .unwrap();
+                            *d = if ff >= 0 && (ff as usize) < f {
+                                let s0 = (tt * f + ff as usize) * cin;
+                                x[s0..s0 + cin].try_into().unwrap()
+                            } else {
+                                [0.0; CIN]
+                            };
+                        }
                     }
                 }
             }
-        }
-        let mut yb = lin.apply(&col, nb * fo);
-        swash(&mut yb);
-        yo.copy_from_slice(&yb);
-        give(col);
-        give(yb);
-    });
+            let mut yb = lin.apply(&col, nb * fo);
+            swash(&mut yb);
+            yo.copy_from_slice(&yb);
+            give(col);
+            give(yb);
+        },
+    );
     (y, to, fo)
 }
 
@@ -236,10 +283,17 @@ impl ZapEmbed {
         }
         let perm = |p: usize| (p % C3) * FW + p / C3;
         let out_w = match odata {
-            Data::Int(q) if q.per_row(ok) => Weight::I8(QuantF::new(d0, ok, |j, p| q.code(j, perm(p)), |j| q.scale(j, 0))),
+            Data::Int(q) if q.per_row(ok) => Weight::I8(QuantF::new(
+                d0,
+                ok,
+                |j, p| q.code(j, perm(p)),
+                |j| q.scale(j, 0),
+            )),
             data => {
                 let ow = data.f32(&od);
-                let ow2: Vec<f32> = (0..d0 * ok).map(|i| ow[(i / ok) * ok + perm(i % ok)]).collect();
+                let ow2: Vec<f32> = (0..d0 * ok)
+                    .map(|i| ow[(i / ok) * ok + perm(i % ok)])
+                    .collect();
                 Weight::F32(Packed::from_rows(&ow2, d0, ok))
             }
         };
@@ -248,11 +302,23 @@ impl ZapEmbed {
             c0: w.conv_linear("encoder_embed.conv.0", 16, 1)?,
             c1: w.conv_linear("encoder_embed.conv.3", 64, 16)?,
             c2: w.conv_linear("encoder_embed.conv.5", C3, 64)?,
-            dw_w: transpose_2d(&w.vec("encoder_embed.convnext.depthwise_conv.weight", C3 * 49)?, C3, 49),
+            dw_w: transpose_2d(
+                &w.vec("encoder_embed.convnext.depthwise_conv.weight", C3 * 49)?,
+                C3,
+                49,
+            ),
             dw_b: w.vec("encoder_embed.convnext.depthwise_conv.bias", C3)?,
-            pw2: w.linear("encoder_embed.convnext.pointwise_conv2", true, Some(C3), pw1.n())?,
+            pw2: w.linear(
+                "encoder_embed.convnext.pointwise_conv2",
+                true,
+                Some(C3),
+                pw1.n(),
+            )?,
             pw1,
-            out: Linear { w: out_w, b: Some(w.vec("encoder_embed.out.bias", d0)?) },
+            out: Linear {
+                w: out_w,
+                b: Some(w.vec("encoder_embed.out.bias", d0)?),
+            },
         })
     }
 
@@ -283,7 +349,13 @@ impl ZapEmbed {
                             &rows[(i + dt) * row + ff * C3..(i + dt) * row + (ff + 1) * C3],
                         )
                     };
-                    taps(a, Some(&self.dw_b), (0..7).flat_map(|dt| (f0..f1).map(move |df| (dt, df))).map(|(dt, df)| tap(dt, df)));
+                    taps(
+                        a,
+                        Some(&self.dw_b),
+                        (0..7)
+                            .flat_map(|dt| (f0..f1).map(move |df| (dt, df)))
+                            .map(|(dt, df)| tap(dt, df)),
+                    );
                 }
             }
             let mut h = self.pw1.apply(&y, nb * FW);
@@ -321,8 +393,16 @@ fn angular_freq_basis(t: usize) -> Vec<f32> {
     let mut wr = [0.0f64; NUM_FREQS];
     let mut sf = [0.0f64; NUM_FREQS];
     for k in 0..NUM_FREQS {
-        wl[k] = if k == 0 { freqs[1] - freqs[0] } else { freqs[k] - freqs[k - 1] };
-        wr[k] = if k + 1 == NUM_FREQS { freqs[NUM_FREQS - 1] - freqs[NUM_FREQS - 2] } else { freqs[k + 1] - freqs[k] };
+        wl[k] = if k == 0 {
+            freqs[1] - freqs[0]
+        } else {
+            freqs[k] - freqs[k - 1]
+        };
+        wr[k] = if k + 1 == NUM_FREQS {
+            freqs[NUM_FREQS - 1] - freqs[NUM_FREQS - 2]
+        } else {
+            freqs[k + 1] - freqs[k]
+        };
         sf[k] = 0.5 * (wl[k] + wr[k]);
     }
 
@@ -345,8 +425,12 @@ fn angular_freq_basis(t: usize) -> Vec<f32> {
             let ang_r = (c - wr[k]) * dt;
             let ang_l = (c + wl[k]) * dt;
             let inv_sf = 1.0 / sf[k];
-            let re = (((ang.cos() - ang_r.cos()) / (wr[k] * t2) + (ang.cos() - ang_l.cos()) / (wl[k] * t2)) * inv_sf) as f32;
-            let im = (((ang.sin() - ang_r.sin()) / (wr[k] * t2) + (ang.sin() - ang_l.sin()) / (wl[k] * t2)) * inv_sf) as f32;
+            let re = (((ang.cos() - ang_r.cos()) / (wr[k] * t2)
+                + (ang.cos() - ang_l.cos()) / (wl[k] * t2))
+                * inv_sf) as f32;
+            let im = (((ang.sin() - ang_r.sin()) / (wr[k] * t2)
+                + (ang.sin() - ang_l.sin()) / (wl[k] * t2))
+                * inv_sf) as f32;
             basis[pos_off + k] = re;
             basis[pos_off + NUM_FREQS + k] = im;
             basis[neg_off + k] = re;
@@ -366,7 +450,12 @@ struct ZapFfn {
 impl ZapFfn {
     fn load(w: &mut Tensors, p: &str, dim: usize) -> R<Self> {
         let in_proj = w.linear(&crate::compat::cat2(p, ".in_proj"), true, None, dim)?;
-        let out_proj = w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), in_proj.n())?;
+        let out_proj = w.linear(
+            &crate::compat::cat2(p, ".out_proj"),
+            true,
+            Some(dim),
+            in_proj.n(),
+        )?;
         Ok(Self { in_proj, out_proj })
     }
 
@@ -381,8 +470,8 @@ impl ZapFfn {
 
 struct ZapConv {
     in_proj: Linear,
-    dw_w: Vec<f32>, // kernel x dim (tap-major)
-    wm_w: Vec<f32>, // dim
+    dw_w: Vec<f32>,   // kernel x dim (tap-major)
+    wm_w: Vec<f32>,   // dim
     out_proj: Linear, // ActivationAndLinear(SiLU)
     dim: usize,
     kernel: usize,
@@ -391,8 +480,20 @@ struct ZapConv {
 impl ZapConv {
     fn load(w: &mut Tensors, p: &str, dim: usize, kernel: usize) -> R<Self> {
         Ok(Self {
-            in_proj: w.linear(&crate::compat::cat2(p, ".in_proj"), true, Some(2 * dim), dim)?,
-            dw_w: transpose_2d(&w.vec(&crate::compat::cat2(p, ".depthwise_conv.weight"), dim * kernel)?, dim, kernel),
+            in_proj: w.linear(
+                &crate::compat::cat2(p, ".in_proj"),
+                true,
+                Some(2 * dim),
+                dim,
+            )?,
+            dw_w: transpose_2d(
+                &w.vec(
+                    &crate::compat::cat2(p, ".depthwise_conv.weight"),
+                    dim * kernel,
+                )?,
+                dim,
+                kernel,
+            ),
             wm_w: w.vec(&crate::compat::cat2(p, ".weighted_mean.weights"), dim)?,
             out_proj: w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), dim)?,
             dim,
@@ -440,7 +541,10 @@ impl ZapConv {
                 None,
                 (j0..k).map(|j| {
                     let ti = i + j - left_pad;
-                    (&self.dw_w[j * d..(j + 1) * d], &x_part[ti * d..(ti + 1) * d])
+                    (
+                        &self.dw_w[j * d..(j + 1) * d],
+                        &x_part[ti * d..(ti + 1) * d],
+                    )
                 }),
             );
             let yg = &y_gate[i * d..(i + 1) * d];
@@ -472,15 +576,41 @@ struct ZapAttn {
 }
 
 impl ZapAttn {
-    fn load(w: &mut Tensors, p: &str, dim: usize, heads: usize, qd: usize, pd: usize, vd: usize) -> R<Self> {
+    fn load(
+        w: &mut Tensors,
+        p: &str,
+        dim: usize,
+        heads: usize,
+        qd: usize,
+        pd: usize,
+        vd: usize,
+    ) -> R<Self> {
         let nf2 = 2 * NUM_FREQS;
         Ok(Self {
             in_norm: RmsNorm::load(w, &crate::compat::cat2(p, ".in_norm"))?,
-            qkp_in_proj: w.linear(&crate::compat::cat2(p, ".qkp_in_proj"), true, Some(heads * (2 * qd + pd)), dim)?,
+            qkp_in_proj: w.linear(
+                &crate::compat::cat2(p, ".qkp_in_proj"),
+                true,
+                Some(heads * (2 * qd + pd)),
+                dim,
+            )?,
             rel_w: w.vec(&crate::compat::cat2(p, ".rel_pos.weight"), heads * pd * nf2)?,
-            vg_in_proj: w.linear(&crate::compat::cat2(p, ".vg_in_proj"), true, Some(3 * heads * vd), dim)?,
-            wm_w: w.vec(&crate::compat::cat2(p, ".weighted_mean.weights"), heads * vd)?,
-            out_proj: w.linear(&crate::compat::cat2(p, ".out_proj"), true, Some(dim), heads * vd)?,
+            vg_in_proj: w.linear(
+                &crate::compat::cat2(p, ".vg_in_proj"),
+                true,
+                Some(3 * heads * vd),
+                dim,
+            )?,
+            wm_w: w.vec(
+                &crate::compat::cat2(p, ".weighted_mean.weights"),
+                heads * vd,
+            )?,
+            out_proj: w.linear(
+                &crate::compat::cat2(p, ".out_proj"),
+                true,
+                Some(dim),
+                heads * vd,
+            )?,
             heads,
             qd,
             pd,
@@ -495,7 +625,7 @@ impl ZapAttn {
         t: usize,
         dim: usize,
         basis_p: &Packed, // packed (2*t - 1) x (2*NUM_FREQS)
-        chunk_s: usize, // 0 = full context, >0 = chunk size at this stack's rate
+        chunk_s: usize,   // 0 = full context, >0 = chunk size at this stack's rate
         left_chunks: usize,
     ) -> Vec<f32> {
         let (h, qd, pd, vd) = (self.heads, self.qd, self.pd, self.vd);
@@ -549,62 +679,73 @@ impl ZapAttn {
         let mut out_v = any(t * vdim);
 
         let mut head_outs = any(h * t * vd);
-        crate::par::chunks_mut(&mut head_outs, t * vd, h * t * t * (qd + vd), |hi, out_h| {
-            let mut qh = any(t * qd);
-            let mut ph = any(t * pd);
-            for i in 0..t {
-                let row = &qkp[i * qkp_dim..(i + 1) * qkp_dim];
-                let qs = &row[hi * qd..(hi + 1) * qd];
-                let qd_dst = &mut qh[i * qd..(i + 1) * qd];
-                for c in 0..qd {
-                    qd_dst[c] = qs[c] * k_scale;
-                }
-                ph[i * pd..(i + 1) * pd].copy_from_slice(&row[2 * qdim + hi * pd..2 * qdim + (hi + 1) * pd]);
-            }
-
-            // scores = (qh * k_scale) @ kh^T: (t x t)
-            let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
-
-            // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags)
-            let rwb_h = &rwb[hi * pd * n_lags..(hi + 1) * pd * n_lags];
-            let rwb_p = Packed::from_cols(rwb_h, pd, n_lags);
-            let pos_all = gemm(&ph, t, &rwb_p, None);
-
-            // Add strided pos_scores, apply chunk mask if streaming, softmax each row
-            for i in 0..t {
-                let srow = &mut scores[i * t..(i + 1) * t];
-                let prow = &pos_all[i * n_lags + (t - 1 - i)..i * n_lags + (t - 1 - i) + t];
-                let (lo_j, hi_j) = if chunk_s > 0 {
-                    let tc = i / chunk_s;
-                    let lo_c = tc.saturating_sub(left_chunks);
-                    (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
-                } else {
-                    (0, t)
-                };
-                if lo_j == 0 && hi_j == t {
-                    for j in 0..t {
-                        srow[j] += prow[j];
+        crate::par::chunks_mut(
+            &mut head_outs,
+            t * vd,
+            h * t * t * (qd + vd),
+            |hi, out_h| {
+                let mut qh = any(t * qd);
+                let mut ph = any(t * pd);
+                for i in 0..t {
+                    let row = &qkp[i * qkp_dim..(i + 1) * qkp_dim];
+                    let qs = &row[hi * qd..(hi + 1) * qd];
+                    let qd_dst = &mut qh[i * qd..(i + 1) * qd];
+                    for c in 0..qd {
+                        qd_dst[c] = qs[c] * k_scale;
                     }
-                } else {
-                    for j in 0..t {
-                        srow[j] = if j < lo_j || j >= hi_j { -1000.0 } else { srow[j] + prow[j] };
-                    }
+                    ph[i * pd..(i + 1) * pd]
+                        .copy_from_slice(&row[2 * qdim + hi * pd..2 * qdim + (hi + 1) * pd]);
                 }
-                crate::kernels::softmax_inplace(srow);
-            }
 
-            // out_h = scores (t x t) @ vh (t x vd)
-            let oh = gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
-            out_h.copy_from_slice(&oh);
-            give(oh);
+                // scores = (qh * k_scale) @ kh^T: (t x t)
+                let mut scores = gemm_attn_qk(&qh, t, &qkp, t, qd, qkp_dim, qdim + hi * qd);
 
-            [qh, ph, scores, pos_all].into_iter().for_each(give);
-        });
+                // pos_all = ph @ rwb_h: ph is (t x pd), rwb_h is (pd x n_lags)
+                let rwb_h = &rwb[hi * pd * n_lags..(hi + 1) * pd * n_lags];
+                let rwb_p = Packed::from_cols(rwb_h, pd, n_lags);
+                let pos_all = gemm(&ph, t, &rwb_p, None);
+
+                // Add strided pos_scores, apply chunk mask if streaming, softmax each row
+                for i in 0..t {
+                    let srow = &mut scores[i * t..(i + 1) * t];
+                    let prow = &pos_all[i * n_lags + (t - 1 - i)..i * n_lags + (t - 1 - i) + t];
+                    let (lo_j, hi_j) = if chunk_s > 0 {
+                        let tc = i / chunk_s;
+                        let lo_c = tc.saturating_sub(left_chunks);
+                        (lo_c * chunk_s, ((tc + 1) * chunk_s).min(t))
+                    } else {
+                        (0, t)
+                    };
+                    if lo_j == 0 && hi_j == t {
+                        for j in 0..t {
+                            srow[j] += prow[j];
+                        }
+                    } else {
+                        for j in 0..t {
+                            srow[j] = if j < lo_j || j >= hi_j {
+                                -1000.0
+                            } else {
+                                srow[j] + prow[j]
+                            };
+                        }
+                    }
+                    crate::kernels::softmax_inplace(srow);
+                }
+
+                // out_h = scores (t x t) @ vh (t x vd)
+                let oh = gemm_attn_wv(&scores, t, t, &v_all, vd, vdim, hi * vd);
+                out_h.copy_from_slice(&oh);
+                give(oh);
+
+                [qh, ph, scores, pos_all].into_iter().for_each(give);
+            },
+        );
 
         for hi in 0..h {
             let oh = &head_outs[hi * t * vd..(hi + 1) * t * vd];
             for i in 0..t {
-                out_v[i * vdim + hi * vd..i * vdim + (hi + 1) * vd].copy_from_slice(&oh[i * vd..(i + 1) * vd]);
+                out_v[i * vdim + hi * vd..i * vdim + (hi + 1) * vd]
+                    .copy_from_slice(&oh[i * vd..(i + 1) * vd]);
             }
         }
         give(head_outs);
@@ -650,7 +791,9 @@ impl ZapLayer {
         give(f1);
 
         // self_attn(src_pre_ff1 = src_orig, src)
-        let sa = self.attn.forward(&src_orig, src, t, dim, basis_p, chunk_s, left_chunks);
+        let sa = self
+            .attn
+            .forward(&src_orig, src, t, dim, basis_p, chunk_s, left_chunks);
         add(src, &sa);
         give(sa);
 
@@ -690,11 +833,22 @@ struct ZapStack {
 }
 
 impl ZapStack {
-    fn forward(&self, x_full: &mut [f32], t_pad: usize, d0: usize, chunk_size: usize, left_chunks: usize) {
+    fn forward(
+        &self,
+        x_full: &mut [f32],
+        t_pad: usize,
+        d0: usize,
+        chunk_size: usize,
+        left_chunks: usize,
+    ) {
         let t = t_pad / self.ds;
         let full_dim = d0 * self.ds;
         let dim = self.dim;
-        let chunk_s = if chunk_size >= self.ds { chunk_size / self.ds } else { 0 };
+        let chunk_s = if chunk_size >= self.ds {
+            chunk_size / self.ds
+        } else {
+            0
+        };
 
         // Zero-copy downsample_by: x_full (t_pad x d0) is ALREADY row-major (t x (ds * d0))!
         let mut src = self.proj.apply(x_full, t);
@@ -752,7 +906,13 @@ impl ZapEncoder {
         let mut stacks = Vec::with_capacity(ns);
         let mut ds_max = 1usize;
         for s in 0..ns {
-            let g = |w: &Tensors, k: &str, lo, hi| w.c(&crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""), lo, hi);
+            let g = |w: &Tensors, k: &str, lo, hi| {
+                w.c(
+                    &crate::compat::cat_idx(&crate::compat::cat2(k, "."), s, ""),
+                    lo,
+                    hi,
+                )
+            };
             let dim = g(w, "encoder_dim", 4, 4096)?;
             let nl = g(w, "num_encoder_layers", 1, 64)?;
             let ds = g(w, "downsampling_factor", 1, 64)?;
@@ -772,17 +932,36 @@ impl ZapEncoder {
             }
             let (proj, proj_t) = match pdata {
                 Data::Int(q) if q.row == full_dim && q.group % 16 == 0 => {
-                    let proj_w = Weight::Int(Quant::new(dim, full_dim, q.group, q.bits == 4, |j, p| q.code(j, p), |j, c| q.scale(j, c * q.group)));
+                    let proj_w = Weight::Int(Quant::new(
+                        dim,
+                        full_dim,
+                        q.group,
+                        q.bits == 4,
+                        |j, p| q.code(j, p),
+                        |j, c| q.scale(j, c * q.group),
+                    ));
                     let pw_f32 = Data::Int(q).f32(&pd_dims);
                     let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
-                    (Linear { w: proj_w, b: None }, Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None })
+                    (
+                        Linear { w: proj_w, b: None },
+                        Linear {
+                            w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)),
+                            b: None,
+                        },
+                    )
                 }
                 data => {
                     let pw_f32 = data.f32(&pd_dims);
                     let pwt_f32 = transpose_2d(&pw_f32, dim, full_dim);
                     (
-                        Linear { w: Weight::F32(Packed::from_rows(&pw_f32, dim, full_dim)), b: None },
-                        Linear { w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)), b: None },
+                        Linear {
+                            w: Weight::F32(Packed::from_rows(&pw_f32, dim, full_dim)),
+                            b: None,
+                        },
+                        Linear {
+                            w: Weight::F32(Packed::from_rows(&pwt_f32, full_dim, dim)),
+                            b: None,
+                        },
                     )
                 }
             };
@@ -797,20 +976,51 @@ impl ZapEncoder {
             for l in 0..nl {
                 let p = crate::compat::cat_idx(&crate::compat::cat2(&base, ".layers."), l, "");
                 let ff1 = ZapFfn::load(w, &crate::compat::cat2(&p, ".feed_forward1"), dim)?;
-                let attn = ZapAttn::load(w, &crate::compat::cat2(&p, ".self_attn"), dim, heads, qd, pd, vd)?;
+                let attn = ZapAttn::load(
+                    w,
+                    &crate::compat::cat2(&p, ".self_attn"),
+                    dim,
+                    heads,
+                    qd,
+                    pd,
+                    vd,
+                )?;
                 let (conv, ff2) = if kernel > 0 {
                     (
-                        Some(ZapConv::load(w, &crate::compat::cat2(&p, ".conv_module"), dim, kernel)?),
-                        Some(ZapFfn::load(w, &crate::compat::cat2(&p, ".feed_forward2"), dim)?),
+                        Some(ZapConv::load(
+                            w,
+                            &crate::compat::cat2(&p, ".conv_module"),
+                            dim,
+                            kernel,
+                        )?),
+                        Some(ZapFfn::load(
+                            w,
+                            &crate::compat::cat2(&p, ".feed_forward2"),
+                            dim,
+                        )?),
                     )
                 } else {
                     (None, None)
                 };
                 let norm = CausalSeqNorm::load(w, &crate::compat::cat2(&p, ".norm"))?;
-                layers.push(ZapLayer { ff1, attn, conv, ff2, norm });
+                layers.push(ZapLayer {
+                    ff1,
+                    attn,
+                    conv,
+                    ff2,
+                    norm,
+                });
             }
 
-            stacks.push(ZapStack { ds, dim, proj, proj_t, input_scale, residual_scales, layers });
+            stacks.push(ZapStack {
+                ds,
+                dim,
+                proj,
+                proj_t,
+                input_scale,
+                residual_scales,
+                layers,
+            });
         }
 
         if ds_max % out_ds != 0 {
@@ -819,12 +1029,27 @@ impl ZapEncoder {
         let out_norm = RmsNorm::load(w, "encoder.out_norm")?;
         let embed = ZapEmbed::load(w, d0)?;
 
-        Ok(Self { embed, stacks, out_norm, d0, enc_dim, ds_max, out_ds })
+        Ok(Self {
+            embed,
+            stacks,
+            out_norm,
+            d0,
+            enc_dim,
+            ds_max,
+            out_ds,
+        })
     }
 
     /// Encode fbank features `(t x 80)` -> `(t_out x enc_dim)`.
     /// `chunk_size == 0` runs full-context; `chunk_size > 0` runs causal chunked streaming with `left_frames`.
-    pub fn encode(&self, feats: &[f32], t: usize, lang_vec: &[f32], chunk_size: usize, left_frames: usize) -> (Vec<f32>, usize) {
+    pub fn encode(
+        &self,
+        feats: &[f32],
+        t: usize,
+        lang_vec: &[f32],
+        chunk_size: usize,
+        left_frames: usize,
+    ) -> (Vec<f32>, usize) {
         if t < 7 || feats.len() < t * 80 || lang_vec.len() != self.d0 {
             return (Vec::new(), 0);
         }
@@ -845,7 +1070,11 @@ impl ZapEncoder {
             }
         }
 
-        let left_chunks = if chunk_size > 0 { left_frames / chunk_size } else { 0 };
+        let left_chunks = if chunk_size > 0 {
+            left_frames / chunk_size
+        } else {
+            0
+        };
         for st in &self.stacks {
             st.forward(&mut e, t_pad, d0, chunk_size, left_chunks);
         }

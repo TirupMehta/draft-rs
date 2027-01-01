@@ -41,7 +41,15 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
                 }
                 last.lp = k.logp;
             }
-            _ => out.push(W { w: p.replace('▁', ""), t, te: t, tw: t, lp: k.logp, ts: alloc::vec![(0, t)], join: false }),
+            _ => out.push(W {
+                w: p.replace('▁', ""),
+                t,
+                te: t,
+                tw: t,
+                lp: k.logp,
+                ts: alloc::vec![(0, t)],
+                join: false,
+            }),
         }
     }
     out.retain(|w| !w.w.is_empty());
@@ -50,8 +58,11 @@ pub fn words(pieces: &[String], tk: &[Token], t0: f64) -> Vec<W> {
 
 /// A letter of a script written without spaces between words: Thai, Lao, Myanmar, Khmer, and [`wide`] without Hangul.
 fn unspaced(c: char) -> bool {
-    let spaced = matches!(c, '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}');
-    c.is_alphabetic() && (matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}') || wide(c) && !spaced)
+    let spaced =
+        matches!(c, '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}');
+    c.is_alphabetic()
+        && (matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
+            || wide(c) && !spaced)
 }
 
 /// A vowel or tone sign of such a script: written after its consonant, never first.
@@ -72,11 +83,23 @@ pub fn since(ws: Vec<W>, t0: f64) -> Vec<W> {
         let &(b, t) = w.ts.iter().find(|&&(b, t)| {
             let (p, c) = (w.w[..b].chars().next_back(), w.w[b..].chars().next());
             t >= t0
-                && c.is_some_and(|c| c.is_alphanumeric() && !sign(c) && (unspaced(c) || p.is_some_and(unspaced)))
+                && c.is_some_and(|c| {
+                    c.is_alphanumeric() && !sign(c) && (unspaced(c) || p.is_some_and(unspaced))
+                })
                 && p != Some('\u{17D2}') // a Khmer subscript follows
         })?;
-        let ts = w.ts.iter().filter(|x| x.0 >= b).map(|x| (x.0 - b, x.1)).collect();
-        Some(W { w: w.w[b..].into(), t, ts, join: true, ..w })
+        let ts =
+            w.ts.iter()
+                .filter(|x| x.0 >= b)
+                .map(|x| (x.0 - b, x.1))
+                .collect();
+        Some(W {
+            w: w.w[b..].into(),
+            t,
+            ts,
+            join: true,
+            ..w
+        })
     };
     ws.into_iter().filter_map(cut).collect()
 }
@@ -94,7 +117,11 @@ pub fn units(ws: Vec<W>, mode: Units) -> Vec<W> {
         Units::Char => {
             let mut out = Vec::with_capacity(ws.len());
             for w in ws {
-                if w.w.chars().any(wide) { char_units(w, &mut out) } else { out.push(w) }
+                if w.w.chars().any(wide) {
+                    char_units(w, &mut out)
+                } else {
+                    out.push(w)
+                }
             }
             out
         }
@@ -135,7 +162,9 @@ fn khmer_units(ws: Vec<W>) -> Vec<W> {
         // a bare consonant: one consonant and only non-vowel signs (់ ៍ ...), no coeng, no vowel sign
         let bare = |(x, y): (usize, usize)| {
             ('\u{1780}'..='\u{17A2}').contains(&ch[x].1)
-                && ch[x + 1..y].iter().all(|&(_, c)| matches!(c, '\u{17C9}'..='\u{17D1}' | '\u{17D3}' | '\u{17DD}'))
+                && ch[x + 1..y]
+                    .iter()
+                    .all(|&(_, c)| matches!(c, '\u{17C9}'..='\u{17D1}' | '\u{17D3}' | '\u{17DD}'))
         };
         let has = |(x, y): (usize, usize), c: char| ch[x..y].iter().any(|&(_, d)| d == c);
         // a cluster with the bantoc ់ is itself a final: it takes none
@@ -144,20 +173,41 @@ fn khmer_units(ws: Vec<W>) -> Vec<W> {
         for i in (1..cl.len()).rev() {
             // before a subscript cluster, between two vowel-less consonants, a bare consonant starts its own syllable
             // (រោង|ច|ក្រ); after a written vowel it is the final (ពឹង|ផ្អែក); with the bantoc ់ it is always a final
-            let before_sub = cl.get(i + 1).is_some_and(|&r| keep[i + 1] && has(r, '\u{17D2}'));
+            let before_sub = cl
+                .get(i + 1)
+                .is_some_and(|&r| keep[i + 1] && has(r, '\u{17D2}'));
             let own = before_sub && bare(cl[i - 1]) && !has(cl[i], '\u{17CB}');
-            if keep[i] && bare(cl[i]) && !own && !fin[i - 1] && khmer(ch[cl[i - 1].1 - 1].1) && !matches!(ch[cl[i - 1].1 - 1].1, '\u{17D4}'..='\u{17DC}') {
+            if keep[i]
+                && bare(cl[i])
+                && !own
+                && !fin[i - 1]
+                && khmer(ch[cl[i - 1].1 - 1].1)
+                && !matches!(ch[cl[i - 1].1 - 1].1, '\u{17D4}'..='\u{17DC}')
+            {
                 cl[i - 1].1 = cl[i].1; // the final consonant of the syllable before
                 fin[i - 1] = true;
                 keep[i] = false;
             }
         }
-        let time = |bt: usize| w.ts.iter().rev().find(|(o, _)| *o <= bt).map_or(w.t, |x| x.1);
+        let time = |bt: usize| {
+            w.ts.iter()
+                .rev()
+                .find(|(o, _)| *o <= bt)
+                .map_or(w.t, |x| x.1)
+        };
         for (k, &(x, y)) in cl.iter().enumerate().filter(|(i, _)| keep[*i]) {
             let (b0, b1) = (ch[x].0, ch[y - 1].0);
             let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
             let (t, te) = (time(b0), time(b1));
-            out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
+            out.push(W {
+                w: w.w[b0..end].into(),
+                t,
+                te,
+                tw: te,
+                lp: w.lp,
+                ts: alloc::vec![(0, t)],
+                join: k > 0 || w.join,
+            });
         }
     }
     out
@@ -181,19 +231,34 @@ fn char_units(w: W, out: &mut Vec<W>) {
         let new = i == ch.len() || {
             let (c, p) = (ch[i].1, ch[i - 1].1);
             !opening(p)
-                && (wide(c) || opening(c) || run(c) && !(run(p) || matches!(p, '.' | ',' | ':' | '\'' | '-' | '%')))
+                && (wide(c)
+                    || opening(c)
+                    || run(c) && !(run(p) || matches!(p, '.' | ',' | ':' | '\'' | '-' | '%')))
         };
         if new {
             cl.push((a, i));
             a = i;
         }
     }
-    let time = |bt: usize| w.ts.iter().rev().find(|(o, _)| *o <= bt).map_or(w.t, |x| x.1);
+    let time = |bt: usize| {
+        w.ts.iter()
+            .rev()
+            .find(|(o, _)| *o <= bt)
+            .map_or(w.t, |x| x.1)
+    };
     for (k, &(x, y)) in cl.iter().enumerate() {
         let (b0, b1) = (ch[x].0, ch[y - 1].0);
         let end = if y < ch.len() { ch[y].0 } else { w.w.len() };
         let (t, te) = (time(b0), time(b1));
-        out.push(W { w: w.w[b0..end].into(), t, te, tw: te, lp: w.lp, ts: alloc::vec![(0, t)], join: k > 0 || w.join });
+        out.push(W {
+            w: w.w[b0..end].into(),
+            t,
+            te,
+            tw: te,
+            lp: w.lp,
+            ts: alloc::vec![(0, t)],
+            join: k > 0 || w.join,
+        });
     }
 }
 
@@ -231,12 +296,17 @@ pub fn spans(ws: &[W], mut from: f64, voiced: impl Fn(i64) -> Option<bool>) -> V
             out[i - 1].1 = out[i].0;
         }
     }
-    out.into_iter().map(|(a, b)| ((a as f64 * 0.04) as f32, (b as f64 * 0.04) as f32)).collect()
+    out.into_iter()
+        .map(|(a, b)| ((a as f64 * 0.04) as f32, (b as f64 * 0.04) as f32))
+        .collect()
 }
 
 #[cfg(feature = "std")]
 fn lag() -> f64 {
-    std::env::var("TINYASR_LAG").ok().and_then(|v| v.parse().ok()).unwrap_or(LAG)
+    std::env::var("TINYASR_LAG")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(LAG)
 }
 #[cfg(not(feature = "std"))]
 fn lag() -> f64 {
@@ -256,7 +326,8 @@ const LAG: f64 = 0.32;
 /// ("lang.K.ends", Chinese 。？！), optionally followed by a closing quote.
 pub fn is_end(w: &str, lang: &LangInfo) -> bool {
     let w = w.strip_suffix(['"', '»']).unwrap_or(w);
-    w.ends_with(['.', '?', '!', '…', '។', '؟']) || w.chars().next_back().is_some_and(|c| lang.ends.contains(c))
+    w.ends_with(['.', '?', '!', '…', '។', '؟'])
+        || w.chars().next_back().is_some_and(|c| lang.ends.contains(c))
 }
 
 /// The full stop a sentence gets when the model wrote none (the language's, from the model file).
@@ -268,7 +339,9 @@ pub fn end_mark(lang: &crate::model::LangInfo) -> char {
 /// says for the language (Khmer: “ ”).
 pub fn show_quotes(w: String, lang: &crate::model::LangInfo) -> String {
     match lang.quotes {
-        Some((a, b)) if w.contains(['«', '»']) => w.replace('«', a.encode_utf8(&mut [0; 4])).replace('»', b.encode_utf8(&mut [0; 4])),
+        Some((a, b)) if w.contains(['«', '»']) => w
+            .replace('«', a.encode_utf8(&mut [0; 4]))
+            .replace('»', b.encode_utf8(&mut [0; 4])),
         _ => w,
     }
 }
@@ -276,7 +349,9 @@ pub fn show_quotes(w: String, lang: &crate::model::LangInfo) -> String {
 /// Without trailing , ; : — – - (Persian ، ؛) or the language's own marks from the model file ("lang.K.trim",
 /// Chinese ，、；：).
 pub fn trim_trail<'a>(w: &'a str, lang: &LangInfo) -> &'a str {
-    w.trim_end_matches(|c: char| matches!(c, ',' | ';' | ':' | '—' | '–' | '-' | '،' | '؛') || lang.trim.contains(c))
+    w.trim_end_matches(|c: char| {
+        matches!(c, ',' | ';' | ':' | '—' | '–' | '-' | '،' | '؛') || lang.trim.contains(c)
+    })
 }
 
 /// The first letter in upper case (not after a digit: "20th").
@@ -294,7 +369,10 @@ pub fn cap(w: &str) -> String {
 
 /// Lower case, letters and digits only (to compare words).
 pub fn norm(w: &str) -> String {
-    w.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect()
+    w.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// A frozen sentence keeps only quotes that pair up. The model (v5.6) puts quote marks in the right places but often picks
@@ -304,9 +382,15 @@ pub fn balance_quotes(ws: Vec<W>) -> Vec<W> {
     let edge = |s: &str, front: bool| -> usize {
         // bytes of the leading (front) or trailing run of non-letters / non-digits
         if front {
-            s.char_indices().find(|(_, c)| c.is_alphanumeric()).map_or(s.len(), |(i, _)| i)
+            s.char_indices()
+                .find(|(_, c)| c.is_alphanumeric())
+                .map_or(s.len(), |(i, _)| i)
         } else {
-            s.len() - s.char_indices().rev().find(|(_, c)| c.is_alphanumeric()).map_or(0, |(i, c)| i + c.len_utf8())
+            s.len()
+                - s.char_indices()
+                    .rev()
+                    .find(|(_, c)| c.is_alphanumeric())
+                    .map_or(0, |(i, c)| i + c.len_utf8())
         }
     };
     let mut out: Vec<W> = ws
@@ -352,33 +436,66 @@ mod tests {
     use super::*;
 
     fn bq(s: &str) -> String {
-        let ws = s.split(' ').map(|w| W { w: w.into(), ..W::default() }).collect();
-        balance_quotes(ws).iter().map(|w| w.w.as_str()).collect::<Vec<_>>().join(" ")
+        let ws = s
+            .split(' ')
+            .map(|w| W {
+                w: w.into(),
+                ..W::default()
+            })
+            .collect();
+        balance_quotes(ws)
+            .iter()
+            .map(|w| w.w.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     #[test]
     fn since_cuts_an_unspaced_phrase() {
         // token starts at 1.0, 1.6, 2.0 s
         let w = |p: [&str; 3]| W {
-            w: p.concat(), t: 1.0, te: 2.0, tw: 2.0,
-            ts: alloc::vec![(0, 1.0), (p[0].len(), 1.6), (p[0].len() + p[1].len(), 2.0)], ..W::default()
+            w: p.concat(),
+            t: 1.0,
+            te: 2.0,
+            tw: 2.0,
+            ts: alloc::vec![(0, 1.0), (p[0].len(), 1.6), (p[0].len() + p[1].len(), 2.0)],
+            ..W::default()
         };
-        let left = |p, t0| since(alloc::vec![w(p)], t0).pop().map(|w| (w.w, w.t, w.join));
+        let left = |p, t0| {
+            since(alloc::vec![w(p)], t0)
+                .pop()
+                .map(|w| (w.w, w.t, w.join))
+        };
         // the phrase goes on after the cut: only what was said before it goes
-        assert_eq!(left(["แล้ว", "ลูก", "เห็บ"], 1.5), Some(("ลูกเห็บ".into(), 1.6, true)));
-        assert_eq!(left(["我", "哋", "去"], 1.9), Some(("去".into(), 2.0, true)));
+        assert_eq!(
+            left(["แล้ว", "ลูก", "เห็บ"], 1.5),
+            Some(("ลูกเห็บ".into(), 1.6, true))
+        );
+        assert_eq!(
+            left(["我", "哋", "去"], 1.9),
+            Some(("去".into(), 2.0, true))
+        );
         // whole, or all of it before the cut
-        assert_eq!(left(["我", "哋", "去"], 0.9), Some(("我哋去".into(), 1.0, false)));
+        assert_eq!(
+            left(["我", "哋", "去"], 0.9),
+            Some(("我哋去".into(), 1.0, false))
+        );
         assert_eq!(left(["我", "哋", "去"], 2.1), None);
         // never starts with a vowel sign or punctuation
-        assert_eq!(left(["ก", "ิน", "ข้าว"], 1.5), Some(("ข้าว".into(), 2.0, true)));
+        assert_eq!(
+            left(["ก", "ิน", "ข้าว"], 1.5),
+            Some(("ข้าว".into(), 2.0, true))
+        );
         assert_eq!(left(["我", "哋", "。"], 1.9), None);
         // words written with spaces are dropped whole, as before
         assert_eq!(left(["spa", "zier", "en"], 1.5), None);
         assert_eq!(left(["안", "녕", "하"], 1.5), None);
         // the kept tokens still time the units
         let u = units(since(alloc::vec![w(["我", "哋", "去"])], 1.5), Units::Char);
-        assert_eq!(u.iter().map(|w| (w.w.as_str(), w.t)).collect::<Vec<_>>(), [("哋", 1.6), ("去", 2.0)]);
+        assert_eq!(
+            u.iter().map(|w| (w.w.as_str(), w.t)).collect::<Vec<_>>(),
+            [("哋", 1.6), ("去", 2.0)]
+        );
     }
 
     #[test]
@@ -399,6 +516,8 @@ mod tests {
         let mut zh = LangInfo::new("zh");
         zh.ends = "。？！".into();
         zh.trim = "，、；：".into();
-        assert!(is_end("好的。", &zh) && !is_end("好的。", &ru) && trim_trail("然后，", &zh) == "然后");
+        assert!(
+            is_end("好的。", &zh) && !is_end("好的。", &ru) && trim_trail("然后，", &zh) == "然后"
+        );
     }
 }

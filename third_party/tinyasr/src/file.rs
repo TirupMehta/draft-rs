@@ -15,7 +15,10 @@ use alloc::vec::Vec;
 use crate::model::Token;
 
 use crate::session::{CAP, FR, PAD, SR, close, compress, longest_pause, open_end};
-use crate::text::{W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, since, spans, trim_trail, units, words};
+use crate::text::{
+    W, balance_quotes, cap, end_mark, heard_until, is_end, show_quotes, since, spans, trim_trail,
+    units, words,
+};
 use crate::vad::{CHUNK, VadState};
 use crate::{Models, Word};
 
@@ -31,11 +34,11 @@ const MAX_CTX: usize = (4 * SR / FR) as usize;
 pub struct Transcription<'m> {
     m: &'m Models,
     audio: Vec<f32>, // sliding window from `base_frame * FR` onward (may end with a partial frame before `finish`)
-    vf: Vec<bool>,   // speech flags per frame from `base_frame` onward (as far as needed; see `heard_to`)
+    vf: Vec<bool>, // speech flags per frame from `base_frame` onward (as far as needed; see `heard_to`)
     base_frame: usize,
     total_samples: usize, // total samples pushed so far (excluding final zero-padding)
     audio_eof: bool,      // true after `finish()`
-    vad: VadState,        // where the VAD is: its state, whether it's in speech, the global samples it has heard
+    vad: VadState, // where the VAD is: its state, whether it's in speech, the global samples it has heard
     vad_in: bool,
     vad_done: usize,
     lang: usize, // its place among the model's languages
@@ -47,7 +50,7 @@ pub struct Transcription<'m> {
     last_end: f64, // end of the last word given out (s)
     para: crate::tinypar::ParaState,
     pending: alloc::collections::VecDeque<Vec<Word>>, // multi-piece lookahead (~4 pieces) when tinypar is bound
-    ctx_graph: Option<crate::context::ContextGraph>, // context biasing
+    ctx_graph: Option<crate::context::ContextGraph>,  // context biasing
     eof: bool,
 }
 
@@ -60,11 +63,26 @@ impl<'m> Transcription<'m> {
     pub fn new(m: &'m Models, lang: &str, beam: usize) -> Result<Transcription<'m>, String> {
         let lang = m.one_lang(lang)?;
         Ok(Transcription {
-            m, audio: Vec::new(), vf: Vec::new(), base_frame: 0, total_samples: 0, audio_eof: false,
-            vad: VadState::new(), vad_in: false, vad_done: 0,
-            lang, beam: beam.max(1), open0: 0, ctx: 0, eou_tried_to: 0, ended: true, last_end: 0.0,
-            para: crate::tinypar::ParaState::new(), pending: alloc::collections::VecDeque::new(),
-            ctx_graph: None, eof: false,
+            m,
+            audio: Vec::new(),
+            vf: Vec::new(),
+            base_frame: 0,
+            total_samples: 0,
+            audio_eof: false,
+            vad: VadState::new(),
+            vad_in: false,
+            vad_done: 0,
+            lang,
+            beam: beam.max(1),
+            open0: 0,
+            ctx: 0,
+            eou_tried_to: 0,
+            ended: true,
+            last_end: 0.0,
+            para: crate::tinypar::ParaState::new(),
+            pending: alloc::collections::VecDeque::new(),
+            ctx_graph: None,
+            eof: false,
         })
     }
 
@@ -73,7 +91,11 @@ impl<'m> Transcription<'m> {
     /// Common words that the model already knows as a single BPE token are filtered out automatically.
     /// Pass `score <= 0.0` for [`crate::DEFAULT_CONTEXT_SCORE`], or empty `sources` to clear biasing.
     pub fn set_context(&mut self, sources: &[(&str, f32)], score: f32) {
-        if sources.is_empty() || sources.iter().all(|(s, w)| s.trim().is_empty() || *w <= 0.0) {
+        if sources.is_empty()
+            || sources
+                .iter()
+                .all(|(s, w)| s.trim().is_empty() || *w <= 0.0)
+        {
             self.ctx_graph = None;
             return;
         }
@@ -106,7 +128,8 @@ impl<'m> Transcription<'m> {
         self.audio_eof = true;
         let rem = self.audio.len() % FR as usize;
         if rem != 0 {
-            self.audio.resize(self.audio.len() + (FR as usize - rem), 0.0);
+            self.audio
+                .resize(self.audio.len() + (FR as usize - rem), 0.0);
         }
     }
 
@@ -132,15 +155,22 @@ impl<'m> Transcription<'m> {
 
     #[inline]
     fn vf_at(&self, f: usize) -> bool {
-        f.checked_sub(self.base_frame).and_then(|i| self.vf.get(i).copied()).unwrap_or(false)
+        f.checked_sub(self.base_frame)
+            .and_then(|i| self.vf.get(i).copied())
+            .unwrap_or(false)
     }
 
     /// Drop audio and VAD flags behind the active sliding window, always keeping at least
     /// `MAX_CTX` (4 s) before `open0` so a subsequent cut requesting 4 s of left context never underflows.
     fn drain_old(&mut self) {
-        let keep = self.open0.saturating_sub(self.ctx.max(MAX_CTX)).min(self.vad_done / FR as usize);
+        let keep = self
+            .open0
+            .saturating_sub(self.ctx.max(MAX_CTX))
+            .min(self.vad_done / FR as usize);
         if keep > self.base_frame {
-            let drop_f = (keep - self.base_frame).min(self.vf.len()).min(self.audio.len() / FR as usize);
+            let drop_f = (keep - self.base_frame)
+                .min(self.vf.len())
+                .min(self.audio.len() / FR as usize);
             if drop_f > 0 {
                 self.audio.drain(..drop_f * FR as usize);
                 self.vf.drain(..drop_f);
@@ -208,11 +238,24 @@ impl<'m> Transcription<'m> {
         let vf = &self.vf;
         let base = self.base_frame;
         let ws = units(ws.to_vec(), self.m.asr.langs[self.lang].units); // Khmer syllables, Chinese characters
-        let sp = spans(&ws, self.last_end, |f| usize::try_from(f).ok().and_then(|i| i.checked_sub(base)).and_then(|i| vf.get(i).copied()));
+        let sp = spans(&ws, self.last_end, |f| {
+            usize::try_from(f)
+                .ok()
+                .and_then(|i| i.checked_sub(base))
+                .and_then(|i| vf.get(i).copied())
+        });
         if let Some(&(_, e)) = sp.last() {
             self.last_end = e as f64;
         }
-        ws.into_iter().zip(sp).map(|(w, (start, end))| Word { text: show_quotes(w.w, &self.m.asr.langs[self.lang]), start, end, join: w.join }).collect()
+        ws.into_iter()
+            .zip(sp)
+            .map(|(w, (start, end))| Word {
+                text: show_quotes(w.w, &self.m.asr.langs[self.lang]),
+                start,
+                end,
+                join: w.join,
+            })
+            .collect()
     }
 }
 
@@ -236,7 +279,10 @@ impl Iterator for Transcription<'_> {
             }
             // a piece tinypar asks nothing about (a recording's first ~300 characters…) reads no lookahead: it's out
             // at once, the same as after the pieces below are decoded
-            let ready = self.pending.front().is_some_and(|w| !self.para.reads_lookahead(w));
+            let ready = self
+                .pending
+                .front()
+                .is_some_and(|w| !self.para.reads_lookahead(w));
             // Buffer up to 4 upcoming pieces (~10-16 sentences) so tinypar has rich bidirectional future context!
             while !ready && !self.eof && self.pending.len() < 5 {
                 match m.with_threads(|| self.next_here()) {
@@ -256,7 +302,10 @@ impl Iterator for Transcription<'_> {
                 la_words.extend_from_slice(pw);
             }
             let la_sents = crate::tinypar::ParaState::split_texts(&la_words);
-            return Some(self.para.format_piece(para, cur_w, &la_sents, m.code(self.lang)));
+            return Some(
+                self.para
+                    .format_piece(para, cur_w, &la_sents, m.code(self.lang)),
+            );
         }
         m.with_threads(|| self.next_here())
     }
@@ -302,14 +351,21 @@ impl Transcription<'_> {
                         // Need 0.24 s to confirm the pause + 1.0 s lookahead for `spans` before running EOU.
                         return None;
                     }
-                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v) {
+                    if b > self.eou_tried_to && self.vf_slice(b, (b + 6).min(n)).iter().all(|v| !v)
+                    {
                         self.eou_tried_to = b;
                         let p = if share && self.ctx == 0 {
                             // the turn as a decoding hears it (long silences cut), up to this point of the pause
-                            let (mut x, map) = compress(self.audio_slice(self.open0, b), self.vf_slice(self.open0, b), self.open0 as i64);
+                            let (mut x, map) = compress(
+                                self.audio_slice(self.open0, b),
+                                self.vf_slice(self.open0, b),
+                                self.open0 as i64,
+                            );
                             x.truncate(map.len() * FR as usize);
                             let e = self.m.asr.encode_audio(&x, self.lang);
-                            let p = e.as_ref().and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
+                            let p = e
+                                .as_ref()
+                                .and_then(|(enc, te)| self.m.asr.head_on(enc, *te, self.lang).1);
                             if p.is_some_and(|p| p > 0.5) {
                                 pre = e.map(|e| (map, e));
                                 heard = Some((b as i64 * FR) as f64 / SR as f64);
@@ -340,7 +396,10 @@ impl Transcription<'_> {
             let a = self.open0.saturating_sub(self.ctx).max(self.base_frame);
             let cg = self.ctx_graph.as_ref();
             let (tk, map) = match pre {
-                Some((map, (enc, te))) => (self.m.asr.search(&enc, te, self.lang, self.beam, false, cg), map),
+                Some((map, (enc, te))) => (
+                    self.m.asr.search(&enc, te, self.lang, self.beam, false, cg),
+                    map,
+                ),
                 None => {
                     let (x, map) = compress(self.audio_slice(a, b), self.vf_slice(a, b), a as i64);
                     (self.m.asr.full(&x, self.lang, self.beam, false, cg), map)
@@ -349,7 +408,12 @@ impl Transcription<'_> {
             let tk: Vec<Token> = if map.is_empty() {
                 Vec::new()
             } else {
-                tk.iter().map(|t| Token { frame: map[(t.frame as usize).min(map.len() - 1)] as u32, ..*t }).collect()
+                tk.iter()
+                    .map(|t| Token {
+                        frame: map[(t.frame as usize).min(map.len() - 1)] as u32,
+                        ..*t
+                    })
+                    .collect()
             };
             // the left context's own words are dropped
             let o0 = (self.open0 as i64 * FR) as f64 / SR as f64 - 0.02;
@@ -362,22 +426,35 @@ impl Transcription<'_> {
                 if end {
                     if let Some(last) = ws.last_mut() {
                         if !is_end(&last.w, &self.m.asr.langs[self.lang]) {
-                            last.w = crate::compat::cat_char(trim_trail(&last.w, &self.m.asr.langs[self.lang]), end_mark(&self.m.asr.langs[self.lang]));
+                            last.w = crate::compat::cat_char(
+                                trim_trail(&last.w, &self.m.asr.langs[self.lang]),
+                                end_mark(&self.m.asr.langs[self.lang]),
+                            );
                         }
                     }
-                } else if last && ws.last().is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang])) {
+                } else if last
+                    && ws
+                        .last()
+                        .is_some_and(|w| open_end(&w.w, &self.m.asr.langs[self.lang]))
+                {
                     // the audio ends inside the sentence, with no mark or a plain full stop: the end-of-turn head (as
                     // live, on the turn with at least 0.24 s of silence after it) gives a full stop if the speaker had
                     // finished, "..." if not
                     let from = self.open0.max(b.saturating_sub(750));
                     let mut turn = self.audio_slice(from, b).to_vec();
-                    turn.resize(turn.len() + (PAD as usize - quiet.min(PAD as usize)) * FR as usize, 0.0);
+                    turn.resize(
+                        turn.len() + (PAD as usize - quiet.min(PAD as usize)) * FR as usize,
+                        0.0,
+                    );
                     if let (Some(p), Some(w)) = (self.m.eou(&turn, self.lang), ws.last_mut()) {
                         w.w = close(&w.w, p > 0.5, &self.m.asr.langs[self.lang]);
                     }
                 }
                 (ws.len(), b, 0)
-            } else if let Some(j) = (0..ws.len() - 1).rev().find(|&j| is_end(&ws[j].w, &self.m.asr.langs[self.lang])) {
+            } else if let Some(j) = (0..ws.len() - 1)
+                .rev()
+                .find(|&j| is_end(&ws[j].w, &self.m.asr.langs[self.lang]))
+            {
                 (j + 1, cut(&ws, j), (SR / FR) as usize)
             } else {
                 let j = longest_pause(&ws).unwrap_or(ws.len() - 2);

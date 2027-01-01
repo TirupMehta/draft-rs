@@ -20,7 +20,10 @@ pub fn block_rows(rows: usize, max: usize) -> usize {
     if t < 2 {
         return max;
     }
-    rows.div_ceil(4 * t).div_ceil(8).saturating_mul(8).clamp(16, max)
+    rows.div_ceil(4 * t)
+        .div_ceil(8)
+        .saturating_mul(8)
+        .clamp(16, max)
 }
 
 #[cfg(feature = "std")]
@@ -82,12 +85,19 @@ mod imp {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn one_clock() -> bool {
         let read = |p: &str| std::fs::read_to_string(p).ok();
-        let Some(cpus) = read("/proc/thread-self/status").and_then(|s| s.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).and_then(cpu_list)) else {
+        let Some(cpus) = read("/proc/thread-self/status").and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+                .and_then(cpu_list)
+        }) else {
             return false;
         };
         let mut first = None;
         for c in cpus {
-            let Some(policy) = read(&format!("/sys/devices/system/cpu/cpu{c}/cpufreq/related_cpus")).and_then(|s| cpu_list(&s)) else {
+            let Some(policy) = read(&format!(
+                "/sys/devices/system/cpu/cpu{c}/cpufreq/related_cpus"
+            ))
+            .and_then(|s| cpu_list(&s)) else {
                 return false;
             };
             if *first.get_or_insert_with(|| policy.clone()) != policy {
@@ -103,12 +113,21 @@ mod imp {
     }
 
     /// A kernel CPU list ("0-5,7", or "6 7" as cpufreq writes it) -> its CPUs; None if malformed.
-    #[cfg_attr(not(any(target_os = "linux", target_os = "android", test)), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "android", test)),
+        allow(dead_code)
+    )]
     fn cpu_list(s: &str) -> Option<Vec<usize>> {
         let mut v = Vec::new();
-        for part in s.split(|c: char| c == ',' || c.is_whitespace()).filter(|p| !p.is_empty()) {
+        for part in s
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|p| !p.is_empty())
+        {
             let (a, b) = part.split_once('-').unwrap_or((part, part));
-            let (a, b) = (a.trim().parse::<usize>().ok()?, b.trim().parse::<usize>().ok()?);
+            let (a, b) = (
+                a.trim().parse::<usize>().ok()?,
+                b.trim().parse::<usize>().ok()?,
+            );
             if b < a || b - a > 4096 {
                 return None;
             }
@@ -174,7 +193,11 @@ mod imp {
 
     /// f(i) for every i in 0..n, on the current executor's threads.
     pub fn run(n: usize, f: &(dyn Fn(usize) + Sync)) {
-        let ex = if n > 1 { CUR.with(|c| c.borrow().clone()) } else { None };
+        let ex = if n > 1 {
+            CUR.with(|c| c.borrow().clone())
+        } else {
+            None
+        };
         let Some(ex) = ex.filter(|e| e.threads() > 1) else {
             (0..n).for_each(f);
             return;
@@ -188,14 +211,23 @@ mod imp {
 
     /// f(i, chunk i) for the chunks of `out` (`len` values each, the last one shorter), in parallel when the current
     /// executor has threads and the step (`work` in all) is worth it.
-    pub fn chunks_mut<T: Send>(out: &mut [T], len: usize, work: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    pub fn chunks_mut<T: Send>(
+        out: &mut [T],
+        len: usize,
+        work: usize,
+        f: impl Fn(usize, &mut [T]) + Sync,
+    ) {
         if work < super::MIN_WORK || out.len() <= len || threads() < 2 {
-            out.chunks_mut(len.max(1)).enumerate().for_each(|(i, c)| f(i, c));
+            out.chunks_mut(len.max(1))
+                .enumerate()
+                .for_each(|(i, c)| f(i, c));
             return;
         }
         // one lock per chunk, each taken once: disjoint &mut access, checked by the compiler
         let parts: Vec<Mutex<&mut [T]>> = out.chunks_mut(len.max(1)).map(Mutex::new).collect();
-        run(parts.len(), &|i| f(i, &mut parts[i].lock().unwrap_or_else(|e| e.into_inner())));
+        run(parts.len(), &|i| {
+            f(i, &mut parts[i].lock().unwrap_or_else(|e| e.into_inner()))
+        });
     }
 
     /// [f(0), .., f(n - 1)], in parallel when the current executor has threads and the step (`work` in all) is
@@ -205,8 +237,17 @@ mod imp {
             return (0..n).map(f).collect();
         }
         let slots: Vec<Mutex<Option<T>>> = (0..n).map(|_| Mutex::new(None)).collect();
-        run(n, &|i| *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(f(i)));
-        slots.into_iter().map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()).expect("every task ran")).collect()
+        run(n, &|i| {
+            *slots[i].lock().unwrap_or_else(|e| e.into_inner()) = Some(f(i))
+        });
+        slots
+            .into_iter()
+            .map(|s| {
+                s.into_inner()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .expect("every task ran")
+            })
+            .collect()
     }
 
     // ------------------------------------------------------------------------------------------ the built-in pool
@@ -306,7 +347,9 @@ mod imp {
             let need_wake = {
                 let mut st = self.lock();
                 st.job = Some(Job { f, next: &next, n });
-                self.sh.posted.store(self.sh.t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                self.sh
+                    .posted
+                    .store(self.sh.t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 st.epoch += 1;
                 st.panicked = false;
                 self.sh.panicked.store(false, Ordering::Relaxed);
@@ -324,7 +367,11 @@ mod imp {
                     if st.active > 0 {
                         drop(st);
                         let sh = &self.0.sh;
-                        spin_for(sh.wake_ns.load(Ordering::Relaxed), sh.timed.load(Ordering::Relaxed), || sh.active.load(Ordering::Acquire) == 0);
+                        spin_for(
+                            sh.wake_ns.load(Ordering::Relaxed),
+                            sh.timed.load(Ordering::Relaxed),
+                            || sh.active.load(Ordering::Acquire) == 0,
+                        );
                         st = self.0.lock();
                     }
                     if st.active > 0 {
@@ -359,7 +406,10 @@ mod imp {
             }
             while w.len() + 1 < self.threads {
                 let sh = self.sh.clone();
-                match std::thread::Builder::new().name("tinyasr".into()).spawn(move || worker(&sh)) {
+                match std::thread::Builder::new()
+                    .name("tinyasr".into())
+                    .spawn(move || worker(&sh))
+                {
                     Ok(h) => w.push(h),
                     Err(_) => break, // fewer threads: the work still all gets done
                 }
@@ -372,7 +422,11 @@ mod imp {
     fn worker(sh: &Shared) {
         let mut seen = 0;
         loop {
-            spin_for(sh.wake_ns.load(Ordering::Relaxed), sh.timed.load(Ordering::Relaxed), || sh.epoch.load(Ordering::Acquire) != seen);
+            spin_for(
+                sh.wake_ns.load(Ordering::Relaxed),
+                sh.timed.load(Ordering::Relaxed),
+                || sh.epoch.load(Ordering::Acquire) != seen,
+            );
             let job = {
                 let mut st = sh.st.lock().unwrap_or_else(|e| e.into_inner());
                 let mut slept = false;
@@ -386,7 +440,9 @@ mod imp {
                         sh.active.store(st.active, Ordering::Release);
                         if slept {
                             // how long this wake-up took (from the job's hand-out): the mean of the recent ones
-                            let ns = (sh.t0.elapsed().as_nanos() as u64).saturating_sub(sh.posted.load(Ordering::Relaxed)).min(1_000_000);
+                            let ns = (sh.t0.elapsed().as_nanos() as u64)
+                                .saturating_sub(sh.posted.load(Ordering::Relaxed))
+                                .min(1_000_000);
                             let old = sh.wake_ns.load(Ordering::Relaxed);
                             sh.wake_ns.store((7 * old + ns) / 8, Ordering::Relaxed);
                         }
@@ -426,7 +482,12 @@ mod imp {
         fn drop(&mut self) {
             self.lock().quit = true;
             self.sh.wake.notify_all();
-            for h in self.workers.get_mut().unwrap_or_else(|e| e.into_inner()).drain(..) {
+            for h in self
+                .workers
+                .get_mut()
+                .unwrap_or_else(|e| e.into_inner())
+                .drain(..)
+            {
                 let _ = h.join();
             }
         }
@@ -454,9 +515,18 @@ mod imp {
             enter(Some(&ex), || {
                 for n in [0usize, 1, 2, 7, 1000] {
                     let mut v = vec![0u32; n * 3];
-                    chunks_mut(&mut v, 3, usize::MAX, |i, c| c.iter_mut().for_each(|x| *x += i as u32 + 1));
-                    assert!(v.chunks(3).enumerate().all(|(i, c)| c.iter().all(|&x| x == i as u32 + 1)));
-                    assert_eq!(map(n, usize::MAX, |i| i * i), (0..n).map(|i| i * i).collect::<Vec<_>>());
+                    chunks_mut(&mut v, 3, usize::MAX, |i, c| {
+                        c.iter_mut().for_each(|x| *x += i as u32 + 1)
+                    });
+                    assert!(
+                        v.chunks(3)
+                            .enumerate()
+                            .all(|(i, c)| c.iter().all(|&x| x == i as u32 + 1))
+                    );
+                    assert_eq!(
+                        map(n, usize::MAX, |i| i * i),
+                        (0..n).map(|i| i * i).collect::<Vec<_>>()
+                    );
                 }
                 // nested steps run inside the task
                 let r = map(4, usize::MAX, |i| map(3, usize::MAX, |j| i * 10 + j));
@@ -485,10 +555,17 @@ mod imp {
         #[test]
         fn task_panic_reaches_the_caller() {
             let ex = Arc::new(Exec::Pool(Pool::new(2)));
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| enter(Some(&ex), || map(64, usize::MAX, |i| if i == 63 { panic!("boom") } else { i }))));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                enter(Some(&ex), || {
+                    map(64, usize::MAX, |i| if i == 63 { panic!("boom") } else { i })
+                })
+            }));
             assert!(r.is_err());
             // and the pool still works
-            assert_eq!(enter(Some(&ex), || map(3, usize::MAX, |i| i)), vec![0, 1, 2]);
+            assert_eq!(
+                enter(Some(&ex), || map(3, usize::MAX, |i| i)),
+                vec![0, 1, 2]
+            );
         }
     }
 }
@@ -507,7 +584,9 @@ mod imp {
     }
 
     pub fn chunks_mut<T>(out: &mut [T], len: usize, _work: usize, f: impl Fn(usize, &mut [T])) {
-        out.chunks_mut(len.max(1)).enumerate().for_each(|(i, c)| f(i, c));
+        out.chunks_mut(len.max(1))
+            .enumerate()
+            .for_each(|(i, c)| f(i, c));
     }
 
     pub fn map<T>(n: usize, _work: usize, f: impl Fn(usize) -> T) -> Vec<T> {

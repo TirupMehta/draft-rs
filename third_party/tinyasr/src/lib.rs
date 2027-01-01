@@ -45,12 +45,12 @@ extern crate alloc;
 mod compat;
 mod context;
 mod fbank;
-mod kernels;
-pub mod lid;
-mod model;
 #[cfg(feature = "c-api")]
 mod ffi;
 mod file;
+mod kernels;
+pub mod lid;
+mod model;
 // a static library without std carries its allocator (the host's malloc) and panic handler
 #[cfg(all(not(feature = "std"), not(target_arch = "wasm32"), not(test)))]
 mod no_std_runtime;
@@ -92,14 +92,22 @@ pub fn version() -> u32 {
 /// list of them.
 fn one_lang(codes: &[&str], lang: &str) -> Result<usize, String> {
     let lang = lang.trim();
-    let same = |a: &str, b: &str| a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(a, b)| a.eq_ignore_ascii_case(&b) || (matches!(a, b'-' | b'_') && matches!(b, b'-' | b'_')));
+    let same = |a: &str, b: &str| {
+        a.len() == b.len()
+            && a.bytes().zip(b.bytes()).all(|(a, b)| {
+                a.eq_ignore_ascii_case(&b) || (matches!(a, b'-' | b'_') && matches!(b, b'-' | b'_'))
+            })
+    };
     let what = if lang.is_empty() {
         "no language given: "
     } else if lang.contains([',', ';', ' ', '|', '+']) {
         "several languages given: "
     } else if let Some(k) = codes.iter().position(|c| same(c, lang)) {
         return Ok(k);
-    } else if let Some(k) = codes.iter().position(|c| c.split(['-', '_']).next().is_some_and(|b| same(b, lang))) {
+    } else if let Some(k) = codes
+        .iter()
+        .position(|c| c.split(['-', '_']).next().is_some_and(|b| same(b, lang)))
+    {
         return Ok(k);
     } else {
         "this model does not have the language given: "
@@ -167,7 +175,10 @@ impl Models {
     /// Load models directly from disk paths. The `.tzf` recognizer is streamed one tensor at a time so the full raw
     /// file is never held in RAM alongside the packed model.
     #[cfg(feature = "std")]
-    pub fn load_file(asr: impl AsRef<std::path::Path>, vad: impl AsRef<std::path::Path>) -> Result<Models, &'static str> {
+    pub fn load_file(
+        asr: impl AsRef<std::path::Path>,
+        vad: impl AsRef<std::path::Path>,
+    ) -> Result<Models, &'static str> {
         let vad_bytes = std::fs::read(vad).map_err(|_| "vad file: cannot read")?;
         Ok(Models {
             asr: crate::model::Model::from_file(asr.as_ref())?,
@@ -192,7 +203,11 @@ impl Models {
         self.para = match para {
             Some(p) => {
                 let bytes = std::fs::read(p).map_err(|_| "para file: cannot read")?;
-                if bytes.is_empty() { None } else { Some(tinypar::TinyPar::from_bytes(&bytes)?) }
+                if bytes.is_empty() {
+                    None
+                } else {
+                    Some(tinypar::TinyPar::from_bytes(&bytes)?)
+                }
             }
             None => None,
         };
@@ -204,15 +219,21 @@ impl Models {
     /// thread to the cores you want them on. Results are the same for any number of threads.
     #[cfg(feature = "std")]
     pub fn set_threads(&mut self, threads: usize) {
-        self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Pool(par::Pool::new(threads))));
+        self.exec =
+            (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Pool(par::Pool::new(threads))));
     }
 
     /// Run the bigger steps through the host's parallel-for instead: `f(n, task)` must call `task(i)` for every i in
     /// 0..n, possibly at the same time, and return when all have finished. `threads`: how many it runs at once (steps
     /// too small to be worth splitting stay on one thread).
     #[cfg(feature = "std")]
-    pub fn set_parallel_for(&mut self, threads: usize, f: impl Fn(usize, &(dyn Fn(usize) + Sync)) + Send + Sync + 'static) {
-        self.exec = (threads > 1).then(|| alloc::sync::Arc::new(par::Exec::Host(alloc::boxed::Box::new(f), threads)));
+    pub fn set_parallel_for(
+        &mut self,
+        threads: usize,
+        f: impl Fn(usize, &(dyn Fn(usize) + Sync)) + Send + Sync + 'static,
+    ) {
+        self.exec = (threads > 1)
+            .then(|| alloc::sync::Arc::new(par::Exec::Host(alloc::boxed::Box::new(f), threads)));
     }
 
     /// Runs `body` with this instance's threads.
@@ -269,7 +290,12 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Options {
-        Options { clock: None, decode_rtf: 0.1, beam: DEFAULT_BEAM, low_cpu: false }
+        Options {
+            clock: None,
+            decode_rtf: 0.1,
+            beam: DEFAULT_BEAM,
+            low_cpu: false,
+        }
     }
 }
 
@@ -300,9 +326,20 @@ mod tests {
     #[test]
     fn several_or_none_point_to_tinylid() {
         let m = ["en", "ru", "uk"];
-        for (lang, why) in [("", "no language"), (" ", "no language"), ("en,ru", "several"), ("en ru", "several"), ("en,", "several"), ("de", "does not have"), ("e", "does not have")] {
+        for (lang, why) in [
+            ("", "no language"),
+            (" ", "no language"),
+            ("en,ru", "several"),
+            ("en ru", "several"),
+            ("en,", "several"),
+            ("de", "does not have"),
+            ("e", "does not have"),
+        ] {
             let e = one_lang(&m, lang).unwrap_err();
-            assert!(e.contains(why) && e.contains("en, ru, uk") && e.contains("tinylid_detect"), "{lang:?}: {e}");
+            assert!(
+                e.contains(why) && e.contains("en, ru, uk") && e.contains("tinylid_detect"),
+                "{lang:?}: {e}"
+            );
         }
     }
 }

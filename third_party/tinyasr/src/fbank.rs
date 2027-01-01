@@ -32,13 +32,20 @@ fn mel_scale(f: f64) -> f64 {
 impl Fbank {
     pub fn new() -> Fbank {
         let window = (0..LEN)
-            .map(|i| (0.5 - 0.5 * (2.0 * core::f64::consts::PI * i as f64 / (LEN - 1) as f64).cos()).powf(0.85) as f32)
+            .map(|i| {
+                (0.5 - 0.5 * (2.0 * core::f64::consts::PI * i as f64 / (LEN - 1) as f64).cos())
+                    .powf(0.85) as f32
+            })
             .collect();
         let (lo, hi) = (mel_scale(20.0), mel_scale(8000.0 - 400.0));
         let delta = (hi - lo) / (BINS + 1) as f64;
         let mel = (0..BINS)
             .map(|b| {
-                let (l, c, r) = (lo + b as f64 * delta, lo + (b + 1) as f64 * delta, lo + (b + 2) as f64 * delta);
+                let (l, c, r) = (
+                    lo + b as f64 * delta,
+                    lo + (b + 1) as f64 * delta,
+                    lo + (b + 2) as f64 * delta,
+                );
                 let mut first = usize::MAX;
                 let mut w = Vec::new();
                 for i in 0..FFT / 2 {
@@ -47,7 +54,11 @@ impl Fbank {
                         if first == usize::MAX {
                             first = i;
                         }
-                        w.push(if m <= c { (m - l) / (c - l) } else { (r - m) / (r - c) } as f32);
+                        w.push(if m <= c {
+                            (m - l) / (c - l)
+                        } else {
+                            (r - m) / (r - c)
+                        } as f32);
                     }
                 }
                 Mel { first, w }

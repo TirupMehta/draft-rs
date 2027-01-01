@@ -38,7 +38,12 @@ pub struct ContextGraph {
 impl ContextGraph {
     /// Build a context graph from raw prioritized text sources `(text, weight)` using `pieces` and `allowed_ids`.
     /// Returns `None` if no biasable phrases are extracted.
-    pub fn from_sources(pieces: &[String], allowed_ids: &[u32], sources: &[(&str, f32)], score: f32) -> Option<Self> {
+    pub fn from_sources(
+        pieces: &[String],
+        allowed_ids: &[u32],
+        sources: &[(&str, f32)],
+        score: f32,
+    ) -> Option<Self> {
         let phrases = extract_phrases(pieces, allowed_ids, sources, MAX_PHRASES);
         if phrases.is_empty() {
             return None;
@@ -49,8 +54,17 @@ impl ContextGraph {
 
     /// Build a context graph from explicit phrases using `pieces` and `allowed_ids`.
     /// Returns `None` if none of the phrases encode into >= 2 valid tokens.
-    pub fn from_phrases(pieces: &[String], allowed_ids: &[u32], phrases: &[&str], score: f32) -> Option<Self> {
-        let score = if score > 0.0 && score.is_finite() { score } else { DEFAULT_CONTEXT_SCORE };
+    pub fn from_phrases(
+        pieces: &[String],
+        allowed_ids: &[u32],
+        phrases: &[&str],
+        score: f32,
+    ) -> Option<Self> {
+        let score = if score > 0.0 && score.is_finite() {
+            score
+        } else {
+            DEFAULT_CONTEXT_SCORE
+        };
         let bpe = BpeEncoder::new(pieces, allowed_ids);
         let mut seqs: Vec<Vec<u32>> = Vec::new();
         for &raw in phrases.iter().take(MAX_PHRASES * 2) {
@@ -85,7 +99,12 @@ impl ContextGraph {
 
     /// Build the Aho-Corasick automaton directly from token ID sequences (also used by unit tests).
     pub(crate) fn from_token_seqs(seqs: &[Vec<u32>], vocab_size: usize, score: f32) -> Self {
-        let mut nodes = vec![Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0 }];
+        let mut nodes = vec![Node {
+            edges: Vec::new(),
+            fail: 0,
+            pending: 0.0,
+            output: 0.0,
+        }];
         let mut is_end = vec![false];
 
         // 1. Insert all sequences into trie.
@@ -103,7 +122,12 @@ impl ContextGraph {
                     }
                     let next = nodes.len() as u16;
                     nodes[cur].edges.push((tok, next));
-                    nodes.push(Node { edges: Vec::new(), fail: 0, pending: 0.0, output: 0.0 });
+                    nodes.push(Node {
+                        edges: Vec::new(),
+                        fail: 0,
+                        pending: 0.0,
+                        output: 0.0,
+                    });
                     is_end.push(false);
                     cur = next as usize;
                 }
@@ -219,7 +243,10 @@ fn find_edge(edges: &[(u32, u16)], tok: u32) -> Option<u16> {
     if edges.len() <= 8 {
         edges.iter().find(|&&(t, _)| t == tok).map(|&(_, n)| n)
     } else {
-        edges.binary_search_by_key(&tok, |&(t, _)| t).ok().map(|i| edges[i].1)
+        edges
+            .binary_search_by_key(&tok, |&(t, _)| t)
+            .ok()
+            .map(|i| edges[i].1)
     }
 }
 
@@ -239,12 +266,18 @@ impl<'a> BpeEncoder<'a> {
             .filter(|&id| {
                 id != 0
                     && id != crate::text::EOU_TOKEN
-                    && pieces.get(id as usize).is_some_and(|p| !p.is_empty() && !p.starts_with('<'))
+                    && pieces
+                        .get(id as usize)
+                        .is_some_and(|p| !p.is_empty() && !p.starts_with('<'))
             })
             .collect();
         allowed.sort_unstable();
         allowed.dedup();
-        BpeEncoder { pieces, allowed, vocab_size: pieces.len().max(1) }
+        BpeEncoder {
+            pieces,
+            allowed,
+            vocab_size: pieces.len().max(1),
+        }
     }
 
     /// Encode a single word (prepends SentencePiece `▁`) using DP to find the minimum-piece,
@@ -317,7 +350,12 @@ impl<'a> BpeEncoder<'a> {
 ///
 /// Drops common words that encode to a single BPE token (meaning the model already knows them well),
 /// URLs, emails, pure numbers, short (<3 char) tokens, and unpronounceable strings.
-pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str, f32)], max_phrases: usize) -> Vec<String> {
+pub fn extract_phrases(
+    pieces: &[String],
+    allowed_ids: &[u32],
+    sources: &[(&str, f32)],
+    max_phrases: usize,
+) -> Vec<String> {
     if max_phrases == 0 || sources.is_empty() || pieces.is_empty() {
         return Vec::new();
     }
@@ -411,7 +449,12 @@ pub fn extract_phrases(pieces: &[String], allowed_ids: &[u32], sources: &[(&str,
 }
 
 fn clean_token(raw: &str) -> &str {
-    let s = raw.trim_start_matches(|c: char| matches!(c, '@' | '#' | '(' | '[' | '{' | '"' | '\'' | '«' | '“' | '—' | '–' | '-'));
+    let s = raw.trim_start_matches(|c: char| {
+        matches!(
+            c,
+            '@' | '#' | '(' | '[' | '{' | '"' | '\'' | '«' | '“' | '—' | '–' | '-'
+        )
+    });
     s.trim_end_matches(|c: char| !c.is_alphanumeric())
 }
 
@@ -457,7 +500,8 @@ fn ortho_flags(s: &str, mid_sentence: bool) -> (bool, bool, bool) {
         }
     }
     let is_acronym = all_upper && (3..=6).contains(&letter_count);
-    let is_camel = has_internal_upper || (first_upper && has_lower && s.chars().skip(1).any(|c| c.is_uppercase()));
+    let is_camel = has_internal_upper
+        || (first_upper && has_lower && s.chars().skip(1).any(|c| c.is_uppercase()));
     let is_mid_cap = mid_sentence && first_upper && has_lower;
     (is_mid_cap, is_camel, is_acronym)
 }
@@ -506,25 +550,47 @@ mod tests {
         let (s3, d3) = cg.step(s2, 30);
         let (s4, d4) = cg.step(s3, 99);
         let total_complete = d1 + d2 + d3 + d4 + cg.finalize(s4);
-        assert!((total_complete - 4.5).abs() < 1e-5, "expected +4.5, got {total_complete}");
+        assert!(
+            (total_complete - 4.5).abs() < 1e-5,
+            "expected +4.5, got {total_complete}"
+        );
 
         // Abandoned partial match: 10 -> 20 -> 99 (must refund to exact 0.0!)
         let (p1, pd1) = cg.step(0, 10);
         let (p2, pd2) = cg.step(p1, 20);
         let (p3, pd3) = cg.step(p2, 99);
         let total_abandoned = pd1 + pd2 + pd3 + cg.finalize(p3);
-        assert!(total_abandoned.abs() < 1e-5, "expected 0.0 refund, got {total_abandoned}");
+        assert!(
+            total_abandoned.abs() < 1e-5,
+            "expected 0.0 refund, got {total_abandoned}"
+        );
 
         // Partial match cut off at EOF: 10 -> 20 -> finalize (must refund to exact 0.0!)
         let total_eof_partial = pd1 + pd2 + cg.finalize(p2);
-        assert!(total_eof_partial.abs() < 1e-5, "expected 0.0 at EOF, got {total_eof_partial}");
+        assert!(
+            total_eof_partial.abs() < 1e-5,
+            "expected 0.0 at EOF, got {total_eof_partial}"
+        );
     }
 
     #[test]
     fn bpe_filter_drops_common_single_piece_words() {
         let pieces: Vec<String> = vec![
-            "<blk>", "▁the", "▁channel", "▁official", "▁hello", "▁video",
-            "▁t", "iny", "as", "r", "▁z", "ap", "<eou>", "form", "er",
+            "<blk>",
+            "▁the",
+            "▁channel",
+            "▁official",
+            "▁hello",
+            "▁video",
+            "▁t",
+            "iny",
+            "as",
+            "r",
+            "▁z",
+            "ap",
+            "<eou>",
+            "form",
+            "er",
         ]
         .into_iter()
         .map(String::from)
@@ -536,15 +602,35 @@ mod tests {
             &allowed,
             &[
                 ("TinyASR", 2.0),
-                ("hello the official channel video about Zapformer https://t.me/test добрый", 1.0),
+                (
+                    "hello the official channel video about Zapformer https://t.me/test добрый",
+                    1.0,
+                ),
             ],
             10,
         );
-        assert!(extracted.iter().any(|w| w.eq_ignore_ascii_case("TinyASR")), "got {extracted:?}");
-        assert!(extracted.iter().any(|w| w.eq_ignore_ascii_case("Zapformer")), "got {extracted:?}");
-        assert!(!extracted.iter().any(|w| w.eq_ignore_ascii_case("channel")), "should drop common word: {extracted:?}");
-        assert!(!extracted.iter().any(|w| w.eq_ignore_ascii_case("official")), "should drop common word: {extracted:?}");
-        assert!(!extracted.iter().any(|w| w.eq_ignore_ascii_case("video")), "should drop common word: {extracted:?}");
+        assert!(
+            extracted.iter().any(|w| w.eq_ignore_ascii_case("TinyASR")),
+            "got {extracted:?}"
+        );
+        assert!(
+            extracted
+                .iter()
+                .any(|w| w.eq_ignore_ascii_case("Zapformer")),
+            "got {extracted:?}"
+        );
+        assert!(
+            !extracted.iter().any(|w| w.eq_ignore_ascii_case("channel")),
+            "should drop common word: {extracted:?}"
+        );
+        assert!(
+            !extracted.iter().any(|w| w.eq_ignore_ascii_case("official")),
+            "should drop common word: {extracted:?}"
+        );
+        assert!(
+            !extracted.iter().any(|w| w.eq_ignore_ascii_case("video")),
+            "should drop common word: {extracted:?}"
+        );
     }
 
     #[test]
@@ -584,12 +670,10 @@ mod tests {
     fn dp_bpe_finds_minimum_piece_segmentation() {
         // Greedy longest-match on "Aviasales" would pick "▁Avia" + "s" + "a" + "l" + "e" + "s" (6 pieces),
         // or "▁Avias" + "a" + "l" + "e" + "s" (5 pieces), whereas DP finds "▁Avia" + "sales" (2 pieces)!
-        let pieces: Vec<String> = vec![
-            "<blk>", "▁Avias", "▁Avia", "sales", "a", "l", "e", "s",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
+        let pieces: Vec<String> = vec!["<blk>", "▁Avias", "▁Avia", "sales", "a", "l", "e", "s"]
+            .into_iter()
+            .map(String::from)
+            .collect();
         let allowed: Vec<u32> = (1..pieces.len() as u32).collect();
         let bpe = BpeEncoder::new(&pieces, &allowed);
         assert_eq!(bpe.encode_word("Aviasales"), Some(vec![2, 3]));
