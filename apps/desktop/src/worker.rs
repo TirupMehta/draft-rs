@@ -1,7 +1,7 @@
 //! The engine worker. It owns the model for the life of the app, so the UI
 //! thread never waits for a model load or a decode.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use draft_core::format::{self, ParagraphStyle};
 use draft_core::rhythm::Rhythm;
-use draft_engine::{ComputeBackend, Engine, EngineConfig, EngineTimings, TranscriptionOptions};
+use draft_engine::{
+    ComputeBackend, Engine, EngineConfig, EngineTimings, Speech, TinyEngine, TranscriptionOptions,
+};
 
 pub struct Job {
     pub samples: Vec<f32>,
@@ -139,9 +141,17 @@ pub fn spawn(plan: StartPlan) -> (Sender<Job>, Receiver<Event>, Arc<AtomicUsize>
     (job_sender, event_receiver, pending_finals)
 }
 
+/// What `prepare_model` made ready on disk.
+enum Prepared {
+    /// One GGUF file, for the Whisper engine.
+    Whisper(PathBuf),
+    /// The TinyASR bundle's folder.
+    Tiny(PathBuf),
+}
+
 /// Decide the model and make sure it is on disk, downloading it if needed.
 /// Returns `None` after reporting a failure.
-fn prepare_model(plan: &StartPlan, events: &Sender<Event>) -> Option<PathBuf> {
+fn prepare_model(plan: &StartPlan, events: &Sender<Event>) -> Option<Prepared> {
     use draft_core::models::{self, ModelState};
 
     if let Some(path) = &plan.explicit_model {
@@ -154,13 +164,17 @@ fn prepare_model(plan: &StartPlan, events: &Sender<Event>) -> Option<PathBuf> {
                     .unwrap_or_default(),
                 downloading: false,
             });
-            return Some(path.clone());
+            return Some(Prepared::Whisper(path.clone()));
         }
         let _ = events.send(Event::Failed(format!(
             "The model file {} is missing. Choose another model in Settings.",
             path.display()
         )));
         return None;
+    }
+
+    if plan.model_id.as_deref() == Some(draft_core::tinyasr::BUNDLE_ID) {
+        return prepare_tiny(events);
     }
 
     let dir = draft_core::paths::models_dir();
@@ -187,15 +201,49 @@ fn prepare_model(plan: &StartPlan, events: &Sender<Event>) -> Option<PathBuf> {
         downloading: !present,
     });
     if present {
-        return Some(spec.path_in(&dir));
+        return Some(Prepared::Whisper(spec.path_in(&dir)));
     }
+    download(spec, &dir, events).map(Prepared::Whisper)
+}
+
+/// Make the TinyASR bundle ready: download each missing file in turn.
+fn prepare_tiny(events: &Sender<Event>) -> Option<Prepared> {
+    let dir = draft_core::paths::models_dir();
+    let missing = match draft_core::tinyasr::missing(&dir) {
+        Ok(missing) => missing,
+        Err(error) => {
+            let _ = events.send(Event::Failed(format!(
+                "Draft could not read its models folder: {error:#}"
+            )));
+            return None;
+        }
+    };
+    let _ = events.send(Event::Chosen {
+        id: Some(draft_core::tinyasr::BUNDLE_ID),
+        label: "TinyASR, 75 languages".to_owned(),
+        downloading: !missing.is_empty(),
+    });
+    for spec in missing {
+        download(spec, &dir, events)?;
+    }
+    Some(Prepared::Tiny(dir))
+}
+
+/// Fetch one pinned file into `dir`, with four resumable attempts. Reports
+/// the failure and returns `None` when every attempt fails.
+fn download(
+    spec: &'static draft_core::models::ModelSpec,
+    dir: &Path,
+    events: &Sender<Event>,
+) -> Option<PathBuf> {
+    use draft_core::models;
 
     let source = models::HttpSource::new(spec);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut last_error = String::new();
     for attempt in 1..=4u64 {
         let mut last_sent = Instant::now() - Duration::from_secs(1);
-        let result = models::install(spec, &dir, &source, &cancel, |progress| {
+        let result = models::install(spec, dir, &source, &cancel, |progress| {
             if last_sent.elapsed() >= Duration::from_millis(200)
                 || progress.downloaded >= progress.total
             {
@@ -222,6 +270,25 @@ fn prepare_model(plan: &StartPlan, events: &Sender<Event>) -> Option<PathBuf> {
     None
 }
 
+/// Load the engine for what `prepare_model` made ready.
+fn load_speech(
+    prepared: &Prepared,
+    backend: ComputeBackend,
+) -> Result<Speech, draft_engine::Error> {
+    match prepared {
+        Prepared::Whisper(model) => Engine::load(&EngineConfig::new(model).backend(backend))
+            .map(|engine| Speech::Whisper(Box::new(engine))),
+        Prepared::Tiny(dir) => {
+            // Three quarters of the logical CPUs, as the Whisper CPU path does.
+            let threads = std::thread::available_parallelism()
+                .map(|count| count.get() * 3 / 4)
+                .unwrap_or(1)
+                .max(1);
+            TinyEngine::load(dir, threads).map(|engine| Speech::Tiny(Box::new(engine)))
+        }
+    }
+}
+
 /// Retire one final job without ever wrapping the counter below zero. A
 /// `compare_exchange` loop keeps this valid on the workspace MSRV.
 fn finish_final(pending: &AtomicUsize) {
@@ -244,15 +311,16 @@ fn run(
         return;
     };
     let backend = plan.backend;
+    let gpu_capable = matches!(model, Prepared::Whisper(_));
 
-    let mut engine = match Engine::load(&EngineConfig::new(&model).backend(backend)) {
+    let mut engine = match load_speech(&model, backend) {
         Ok(engine) => engine,
-        Err(error) if backend != ComputeBackend::Cpu => {
+        Err(error) if backend != ComputeBackend::Cpu && gpu_capable => {
             tracing::warn!(%error, "GPU load failed; retrying on the CPU");
             let _ = events.send(Event::FellBack {
                 reason: format!("{error:#}"),
             });
-            match Engine::load(&EngineConfig::new(&model).backend(ComputeBackend::Cpu)) {
+            match load_speech(&model, ComputeBackend::Cpu) {
                 Ok(engine) => engine,
                 Err(error) => {
                     let _ = events.send(Event::Failed(format!(
@@ -286,7 +354,7 @@ fn run(
             let _ = events.send(Event::FellBack {
                 reason: format!("{error:#}"),
             });
-            match Engine::load(&EngineConfig::new(&model).backend(ComputeBackend::Cpu)) {
+            match load_speech(&model, ComputeBackend::Cpu) {
                 Ok(cpu) => engine = cpu,
                 Err(error) => {
                     let _ = events.send(Event::Failed(format!(

@@ -21,6 +21,12 @@ cuda = ["transcribe-cpp/cuda"]
 thiserror.workspace = true
 tracing.workspace = true
 transcribe-cpp = { version = "0.6.0", default-features = false }
+draft-core.workspace = true
+flate2 = "1.1"
+# TinyASR, Telegram's multilingual recognizer (Apache-2.0), vendored at a pinned
+# commit under third_party/tinyasr. Its upstream repo has no crates.io release
+# and carries gigabytes of models, so a git dependency would fetch them all.
+tinyasr = { path = "../../third_party/tinyasr" }
 
 # transcribe.cpp builds exactly the backends its features name. Vulkan on macOS
 # makes CMake fail looking for a Vulkan SDK that Apple machines do not have, and

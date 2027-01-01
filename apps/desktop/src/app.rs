@@ -1219,6 +1219,8 @@ impl DraftApp {
                 if let Some(id) = id {
                     if let Some(spec) = draft_core::models::find(id) {
                         self.model = spec.path_in(&draft_core::paths::models_dir());
+                    } else if id == draft_core::tinyasr::BUNDLE_ID {
+                        self.model = draft_core::paths::models_dir();
                     }
                     if self.settings.model_id.as_deref() != Some(id) {
                         self.settings.model_id = Some(id.to_owned());
@@ -3833,13 +3835,16 @@ impl DraftApp {
             cx.notify();
             return;
         }
-        let Some(spec) = draft_core::models::find(id) else {
-            return;
+        let models_dir = draft_core::paths::models_dir();
+        let model_path = match draft_core::models::find(id) {
+            Some(spec) => spec.path_in(&models_dir),
+            None if id == draft_core::tinyasr::BUNDLE_ID => models_dir,
+            None => return,
         };
         self.settings.model = None;
         self.settings.model_id = Some(id.to_owned());
         self.save_settings();
-        self.model = spec.path_in(&draft_core::paths::models_dir());
+        self.model = model_path;
         let backend = if self.settings.force_cpu {
             ComputeBackend::Cpu
         } else {
@@ -3919,6 +3924,36 @@ impl DraftApp {
                     hoverable(app.clone(), key, option),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.switch_model(id, cx)))
+                .into_any_element(),
+            );
+        }
+
+        {
+            // TinyASR is one bundle of many files, so it is one row after the
+            // catalog rather than a catalog entry.
+            let index = draft_core::models::CATALOG.len();
+            let key = format!("model:option:{index}");
+            let bundle = &draft_core::tinyasr::BUNDLE;
+            let option = model_option(
+                palette,
+                index,
+                bundle,
+                ModelRowState {
+                    selected: self.settings.model.is_none()
+                        && current_id.as_deref() == Some(bundle.id),
+                    installed: draft_core::tinyasr::installed(&models_dir),
+                    recommended: false,
+                    hover: self.motion.hover(&key),
+                    press: self.motion.press(&key),
+                },
+            );
+            choices.push(
+                pressable(
+                    app.clone(),
+                    key.clone(),
+                    hoverable(app.clone(), key, option),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.switch_model(bundle.id, cx)))
                 .into_any_element(),
             );
         }

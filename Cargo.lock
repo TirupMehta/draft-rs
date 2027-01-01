@@ -1307,7 +1307,10 @@ dependencies = [
 name = "draft-engine"
 version = "4.1.1"
 dependencies = [
+ "draft-core",
+ "flate2",
  "thiserror 2.0.30",
+ "tinyasr",
  "tracing",
  "transcribe-cpp",
 ]
@@ -5672,6 +5675,10 @@ dependencies = [
  "bytemuck",
  "strict-num",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "tinystr"
