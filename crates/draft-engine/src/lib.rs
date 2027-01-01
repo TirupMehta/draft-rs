@@ -10,6 +10,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+mod tiny;
+
+pub use tiny::TinyEngine;
+
 use thiserror::Error;
 use tracing::{debug, info, warn};
 use transcribe_cpp::{
@@ -22,6 +26,8 @@ use transcribe_cpp::{
 pub enum Error {
     #[error(transparent)]
     Native(#[from] transcribe_cpp::Error),
+    #[error("TinyASR: {0}")]
+    Tiny(String),
 }
 
 /// What this PC offers for speech recognition, measured at runtime.
@@ -432,6 +438,59 @@ impl Engine {
 
     pub fn model_path(&self) -> &Path {
         &self.model_path
+    }
+}
+
+/// Either recognizer behind one interface: the Whisper GGUF engine, or the
+/// TinyASR multilingual bundle. The worker holds one of these.
+pub enum Speech {
+    Whisper(Box<Engine>),
+    Tiny(Box<TinyEngine>),
+}
+
+impl Speech {
+    /// Compile the backend's kernels. TinyASR has none to compile.
+    pub fn warm_up(&mut self) -> Result<(), Error> {
+        match self {
+            Self::Whisper(engine) => engine.warm_up(),
+            Self::Tiny(_) => Ok(()),
+        }
+    }
+
+    /// Transcribe 16 kHz mono PCM in `[-1, 1]`.
+    pub fn transcribe(
+        &mut self,
+        pcm: &[f32],
+        options: &TranscriptionOptions,
+    ) -> Result<Transcription, Error> {
+        match self {
+            Self::Whisper(engine) => engine.transcribe(pcm, options),
+            Self::Tiny(engine) => engine.transcribe(pcm, options),
+        }
+    }
+
+    /// The backend in use, e.g. `vulkan` or `cpu`.
+    pub fn backend(&self) -> &str {
+        match self {
+            Self::Whisper(engine) => engine.backend(),
+            Self::Tiny(engine) => engine.backend(),
+        }
+    }
+
+    /// The device in use, for display.
+    pub fn device(&self) -> &str {
+        match self {
+            Self::Whisper(engine) => engine.device(),
+            Self::Tiny(engine) => engine.device(),
+        }
+    }
+
+    /// How long loading took.
+    pub fn load_time(&self) -> Duration {
+        match self {
+            Self::Whisper(engine) => engine.load_time(),
+            Self::Tiny(engine) => engine.load_time(),
+        }
     }
 }
 

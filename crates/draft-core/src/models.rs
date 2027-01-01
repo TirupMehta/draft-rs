@@ -183,6 +183,11 @@ pub fn profile(spec: &ModelSpec) -> Profile {
             "The smallest multilingual model. For older or slower PCs.",
             false,
         ),
+        crate::tinyasr::BUNDLE_ID => (
+            "Every language",
+            "TinyASR, Telegram's recognizer. One install covers 75 languages and works out the language of each recording. Runs on the processor.",
+            false,
+        ),
         "whisper-base-en-q8_0" => (
             "Light, English",
             "The smallest English model. Fast on almost anything.",

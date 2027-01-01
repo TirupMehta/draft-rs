@@ -11,4 +11,6 @@ pub mod paths;
 pub mod rhythm;
 pub mod settings;
 pub mod text;
+pub mod tinyasr;
+pub mod tinyasr_packs;
 pub mod update;

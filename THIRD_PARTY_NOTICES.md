@@ -434,3 +434,14 @@ The speech model is **Whisper large-v3-turbo** by OpenAI, distributed as a GGUF 
 ## Project license
 
 Draft itself is released under the MIT License. See `LICENSE`.
+
+## Vendored source and downloaded models
+
+| Component | Version | License | Where |
+| --- | --- | --- | --- |
+| TinyASR runtime (`tinyasr`), by Telegram / dkaraush | commit `82df8aa` (runtime v10) | Apache-2.0 | `third_party/tinyasr` (source, with its `LICENSE`) |
+| TinyASR language packs, language identifier (tinylid), Silero VAD | pinned by SHA-256 in `crates/draft-core/src/tinyasr_packs.rs` | Apache-2.0 (packs, tinylid); MIT (Silero VAD) | downloaded from Hugging Face, `TelegramMessenger/TinyASR` |
+
+The TinyASR models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0), a
+corpus of Creative Commons-licensed YouTube audio. The dataset card on Hugging
+Face lists per-source attribution.
