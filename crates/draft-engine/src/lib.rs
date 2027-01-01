@@ -292,6 +292,7 @@ impl Engine {
         let options = ModelOptions {
             backend: config.backend.native(),
             device: None,
+            ..ModelOptions::default()
         };
         let model = Model::load_with(&config.model_path, &options)?;
         let load_time = started.elapsed();

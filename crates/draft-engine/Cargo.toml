@@ -20,7 +20,7 @@ cuda = ["transcribe-cpp/cuda"]
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-transcribe-cpp = { version = "0.4.0", default-features = false }
+transcribe-cpp = { version = "0.6.0", default-features = false }
 draft-core.workspace = true
 flate2 = "1.1"
 # TinyASR, Telegram's multilingual recognizer (Apache-2.0), vendored at a pinned
@@ -33,11 +33,11 @@ tinyasr = { path = "../../third_party/tinyasr" }
 # Metal on Windows would link frameworks that are not there, so each platform
 # names its own. Linux keeps the CPU backend until that shell exists.
 [target.'cfg(target_os = "windows")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "vulkan",
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-transcribe-cpp = { version = "0.4.0", default-features = false, features = [
+transcribe-cpp = { version = "0.6.0", default-features = false, features = [
   "metal",
 ] }
