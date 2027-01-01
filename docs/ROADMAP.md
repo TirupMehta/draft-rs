@@ -162,6 +162,12 @@ Runtime data lives in `%LOCALAPPDATA%\Draft4` so the shipping v3.5 app's
 
 P1 — users will feel these:
 
+- [ ] TinyASR per-pack install instead of the all-languages bundle: the merged
+      bundle downloads all 37 packs (~1.3 GB) up front, but each pack is only
+      ~32-38 MB. Default to English/Russian/Ukrainian + tinylid + Silero VAD
+      (~39 MB total) and offer the remaining packs as an explicit add-on;
+      tinylid candidates already follow `installed_packs`, so this is mostly
+      installer/UI selection. Queued 2027-01-01 at Tirup's request.
 - [ ] Direct-typing paste fallback + UIPI notice (M1 above).
 - [ ] Tap-to-talk toggle mode alongside hold (M3 above).
 - [ ] Measure real-speech WER; publish the number (M1 gate above).
