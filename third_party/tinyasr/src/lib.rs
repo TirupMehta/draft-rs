@@ -38,6 +38,11 @@
 
 #![cfg_attr(all(not(feature = "std"), not(test)), no_std)]
 #![deny(unsafe_code)]
+// Vendored upstream code (Draft local change): Draft's CI runs
+// `cargo clippy --workspace -- -D warnings`, which lints this crate too.
+// Upstream style is not clippy-clean, so the vendored copy carries a
+// crate-level allowance instead of hundreds of diverged fixes.
+#![allow(clippy::all, warnings)]
 
 #[macro_use] // vec! in every module, also without std
 extern crate alloc;
